@@ -96,11 +96,11 @@ export function createApply(connect?: Connector) {
 				},
 			});
 			disposeTools = () => fork.dispose();
-			try {
-				await next.start();
-			} catch (error) {
+			await fork;
+			if (stopped) return;
+			void next.start().catch((error) => {
 				if (!stopped) console.error("[omp-a2a] Hub connection failed:", error);
-			}
+			});
 		}
 		ctx.on("agent/created", async ({ agent }) => {
 			try {

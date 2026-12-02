@@ -268,7 +268,8 @@ test("reconnect retries transport only, ignores stale callbacks and stops on dis
 		() => agent,
 		async (options) => {
 			attempts.push(options);
-			if (attempts.length === 2) throw new Error("temporary error");
+			if (attempts.length === 2)
+				throw new Error("claim_rejected: unknown room: team");
 			return {
 				peers: () => [],
 				close: async () => {
@@ -304,6 +305,16 @@ test("reconnect retries transport only, ignores stale callbacks and stops on dis
 		t.mock.timers.tick(1);
 		await flush();
 		assert.equal(attempts.length, 2);
+		const rejectedClaim = /claim_rejected: unknown room: team; reconnecting/;
+		assert.throws(() => binding.peers(), rejectedClaim);
+		await assert.rejects(
+			binding.send(
+				agent,
+				{ target: ["peer"], text: "still offline" },
+				new AbortController().signal,
+			),
+			rejectedClaim,
+		);
 		t.mock.timers.tick(999);
 		assert.equal(attempts.length, 2);
 		t.mock.timers.tick(1);
@@ -322,6 +333,9 @@ test("reconnect retries transport only, ignores stale callbacks and stops on dis
 		assert.equal(injections, 1);
 		// A successful handoff resets the delayed schedule to 500 ms.
 		attempts[2].events?.onClose?.(drop);
+		assert.throws(() => binding.peers(), {
+			message: "A2A Hub is offline; reconnecting",
+		});
 		t.mock.timers.tick(500);
 		await flush();
 		assert.equal(attempts.length, 4);
@@ -349,6 +363,7 @@ test("initial name conflict stops retrying and replacement cannot inherit a pend
 		},
 	);
 	await assert.rejects(conflict.start(), /name_in_use/);
+	assert.throws(() => conflict.peers(), /name_in_use: dsh; reload the plugin/);
 	t.mock.timers.tick(10_000);
 	assert.equal(attempts, 1);
 	await conflict.close();
@@ -358,10 +373,14 @@ test("initial name conflict stops retrying and replacement cannot inherit a pend
 		() => current,
 		async () => {
 			attempts++;
-			throw new Error("offline");
+			throw new Error("protocol_mismatch: Hub requires protocol 7");
 		},
 	);
 	await offline.start();
+	assert.throws(
+		() => offline.peers(),
+		/protocol_mismatch: Hub requires protocol 7; reconnecting/,
+	);
 	current = {} as Agent;
 	t.mock.timers.tick(10_000);
 	assert.equal(attempts, 2);

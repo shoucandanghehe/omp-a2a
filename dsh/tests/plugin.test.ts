@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { test } from "node:test";
+import { setImmediate as flush } from "node:timers/promises";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
+import type { Connector } from "../src/binding";
 import { createApply } from "../src/index";
 
 const config = {
@@ -10,7 +13,9 @@ const config = {
 	name: "dsh",
 	sessionId: "selected",
 };
-function fixture(disconnectDuringConnect = false) {
+function fixture(
+	beforeConnect?: (options: Parameters<Connector>[0]) => void | Promise<void>,
+) {
 	const listeners = new Map<
 		string,
 		(payload: { agent: Agent }) => void | Promise<void>
@@ -56,9 +61,8 @@ function fixture(disconnectDuringConnect = false) {
 	} as unknown as Context;
 	const apply = createApply(async (options) => {
 		connections++;
-		if (disconnectDuringConnect) {
-			options.events?.onClose?.({ manual: false, code: 1006, reason: "" });
-		}
+		const pending = beforeConnect?.(options);
+		if (pending) await pending;
 		return {
 			close: async () => {
 				closes++;
@@ -96,6 +100,36 @@ test("waits for exact configured session; ignores all others", async () => {
 	assert.equal(f.counts().closes, 1);
 	assert.equal(f.counts().toolDisposals, 1);
 });
+test("session creation completes before the Hub handshake and unload aborts it", async () => {
+	let handshakeSignal: AbortSignal | undefined;
+	const f = fixture(async ({ signal }) => {
+		assert.ok(signal);
+		handshakeSignal = signal;
+		await once(signal, "abort");
+		signal.throwIfAborted();
+	});
+	await f.apply(f.ctx, config);
+	f.registry.set("selected", f.selected);
+	const created = f.listeners.get("agent/created");
+	assert.ok(created);
+	let attached = false;
+	const creation = Promise.resolve(created({ agent: f.selected })).then(() => {
+		attached = true;
+	});
+	try {
+		await flush();
+		assert.ok(handshakeSignal);
+		assert.equal(handshakeSignal.aborted, false);
+		assert.equal(attached, true);
+		assert.equal(f.tools.length, 2);
+	} finally {
+		await f.effects[0]();
+		await creation;
+	}
+	assert.equal(handshakeSignal.aborted, true);
+	assert.equal(f.counts().toolDisposals, 1);
+});
+
 test("binds pre-existing session once and never rebinds after disposal", async () => {
 	const f = fixture();
 	f.registry.set("selected", f.selected);
@@ -119,7 +153,9 @@ test("other Agent disposal cannot disconnect the selected one", async () => {
 });
 
 test("keeps scoped tools if the Hub disconnects during attach", async () => {
-	const f = fixture(true);
+	const f = fixture(({ events }) => {
+		events?.onClose?.({ manual: false, code: 1006, reason: "" });
+	});
 	f.registry.set("selected", f.selected);
 	await f.apply(f.ctx, config);
 	assert.equal(f.tools.length, 2);

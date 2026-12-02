@@ -33,9 +33,11 @@ external so Cordis shares the host's service instances. The draft pins DSH
 
 ## Behavior and limits
 
-- Starts when the configured session exists, or waits for its creation. Never
-  selects another session and never calls `create`, `resume`, `cancel`, or `dispose`
-  on the borrowed Agent. Same-ID replacements are rejected; disposal ends binding.
+- Binds to the configured live session when it is available. The Hub handshake
+  runs in the background, so the session can start or resume while the Hub is
+  unavailable. The plugin never selects another session or calls `create`,
+  `resume`, `cancel`, or `dispose` on the borrowed Agent. Same-ID replacements
+  are rejected; disposal ends binding.
 - Inbound text enters `followup`, not `steer`. Delivery ACK means successful inbox
   insertion, not model admission, understanding, or completion. Later local
   cancellation can discard an acknowledged inbox item.
@@ -50,10 +52,11 @@ external so Cordis shares the host's service instances. The draft pins DSH
 - Text only: inbound attachments fail explicitly. Outbound schema offers no file
   parameter. No history tool, Room administration, or multi-Room support.
 - Tool definitions stay fixed for the lifetime of the bound Agent, even if the
-  Hub is offline or the initial connection failed. Calls report the connection
-  failure without sending or replaying. The connection retries the same Room,
-  name, and Hub with OMP's 500 ms to 10 s backoff. A name conflict stops retrying;
-  reload the plugin after resolving it. It never switches to another session.
+  Hub is offline or the initial connection failed. Calls report the latest
+  handshake failure, when available, without sending or replaying. The
+  connection retries the same Room, name, and Hub with OMP's 500 ms to 10 s
+  backoff. A name conflict stops retrying; reload the plugin after resolving it.
+  The plugin never switches to another session.
 - Plugin unload closes only its own socket and scoped tool child plugin. It does not
   cancel work already accepted into the user's inbox.
 - Hub has no authentication or tenant isolation; use only the existing trusted

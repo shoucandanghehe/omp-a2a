@@ -74,7 +74,7 @@ export class Binding {
 	private attempt?: Attempt;
 	private opening?: Promise<void>;
 	private closing?: Promise<void>;
-	private terminalError?: Error;
+	private failure?: { error: Error; retrying: boolean };
 	constructor(
 		readonly config: Config,
 		readonly agent: Agent,
@@ -91,12 +91,15 @@ export class Binding {
 	private connected() {
 		this.assertCurrent();
 		const attempt = this.attempt;
-		if (!attempt?.connection || attempt.controller.signal.aborted)
-			throw new Error(
-				this.terminalError
-					? "A2A Hub is offline; reload the plugin to reconnect"
-					: "A2A Hub is offline; reconnecting",
-			);
+		if (!attempt?.connection || attempt.controller.signal.aborted) {
+			const failure = this.failure;
+			const reason = failure ? `: ${failure.error.message}` : "";
+			const next =
+				failure?.retrying === false
+					? "reload the plugin to reconnect"
+					: "reconnecting";
+			throw new Error(`A2A Hub is offline${reason}; ${next}`);
+		}
 		return {
 			connection: attempt.connection,
 			signal: attempt.controller.signal,
@@ -104,7 +107,8 @@ export class Binding {
 	}
 	start(): Promise<void> {
 		this.assertCurrent();
-		if (this.terminalError) return Promise.reject(this.terminalError);
+		if (this.failure?.retrying === false)
+			return Promise.reject(this.failure.error);
 		if (this.attempt?.connection) return Promise.resolve();
 		this.opening ??= this.open().finally(() => {
 			this.opening = undefined;
@@ -112,7 +116,7 @@ export class Binding {
 		return this.opening;
 	}
 	private schedule() {
-		if (!this.isCurrent() || this.terminalError) return;
+		if (!this.isCurrent() || this.failure?.retrying === false) return;
 		this.reconnect.schedule(() => {
 			if (this.isCurrent()) void this.start().catch(() => undefined);
 		});
@@ -152,15 +156,15 @@ export class Binding {
 				return;
 			}
 			attempt.connection = connection;
+			this.failure = undefined;
 			this.reconnect.reset();
 		} catch (error) {
 			if (this.attempt === attempt) this.attempt = undefined;
 			if (!this.isCurrent()) return;
 			const failure = error instanceof Error ? error : new Error(String(error));
-			if (!canReconnectRoom(failure)) {
-				this.terminalError = failure;
-				throw failure;
-			}
+			const retrying = canReconnectRoom(failure);
+			this.failure = { error: failure, retrying };
+			if (!retrying) throw failure;
 			this.schedule();
 		}
 	}
