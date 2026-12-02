@@ -1,13 +1,10 @@
-# Native DSH A2A adapter (local draft)
+# DeepSeek Harness A2A plugin
 
-This package joins **one explicitly selected existing live DSH session** to one
-omp-a2a Room. It is not ACP, does not launch another model process, does not
-resume stored sessions, and does not mirror assistant output to peers.
+Connect a live DSH session to omp-a2a Rooms over wire v6. The plugin uses DSH's own slash commands, Agent tools, attachment storage, and user approval UI. It does not start an Agent or share the session transcript.
 
-## Build and install locally
+## Install
 
-From the root of an omp-a2a checkout, install the shared sources' build
-dependencies first, then build the Node plugin:
+Build a local package from the repository root:
 
 ```sh
 bun install --frozen-lockfile
@@ -15,58 +12,33 @@ cd dsh
 npm ci --ignore-scripts
 npm run check
 npm pack
-# User-operated installation, not performed by these tests:
-dsh plugin --profile web add ./dsh-omp-a2a-0.1.0.tgz
+dsh plugin --profile web add "$PWD/dsh-omp-a2a-0.1.0.tgz"
 ```
 
-The bundled patch is **disabled by default**. Override its `omp-a2a` row in the
-profile patch, set `disabled: false`, and replace **all** config keys:
-`hubUrl` (HTTP(S) origin), `room`, unique roster `name`, and the exact live
-`sessionId`. The Room must already exist. Verify with `dsh --profile web --dump-config`.
-Do not use a session name, cwd, or another process's session ID.
+This package targets **DSH `0.2.2-rc.5`**. The bundled `omp-a2a` row is disabled by default. In the DSH profile patch, enable it and set `config.hubUrl` to your HTTP(S) Hub origin. Run `dsh --profile web --dump-config` to inspect the resulting configuration. Connect only to a Hub on your trusted private network.
 
-The build incorporates the repository's existing pure WebSocket wire v6 client,
-not a copied implementation. It excludes Hub persistence, HubClient and Bun-only
-configuration parsing. The built package runs in Node and keeps DSH host packages
-external so Cordis shares the host's service instances. The draft pins DSH
-`0.2.2-rc.5`; other releases are not claimed compatible.
+Select the conversation in DSH and run `/a2a` to open its Room chooser. Pick a Room, then enter the name this conversation will use. The chooser shows current membership, peers and delivery status, and can open history or leave a Room. Join another Room to keep both connections. Memberships are live-only. An existing optional `sessionId`/`room`/`name` config still joins that exact session in the background; specify all three together.
 
-## Behavior and limits
+## Commands for people
 
-- Binds to the configured live session when it is available. The Hub handshake
-  runs in the background, so the session can start or resume while the Hub is
-  unavailable. The plugin never selects another session or calls `create`,
-  `resume`, `cancel`, or `dispose` on the borrowed Agent. Same-ID replacements
-  are rejected; disposal ends binding.
-- Inbound text enters `followup`, not `steer`. Delivery ACK means successful inbox
-  insertion, not model admission, understanding, or completion. Later local
-  cancellation can discard an acknowledged inbox item.
-- The selected Agent alone gets `a2a_peers` and `a2a_message`. Replies are deliberate
-  model tool calls with `replyTo`; no stream, thought, history, or tool log forwarding.
-- Relay text is JSON-framed and explicitly distinguished from the local user's
-  instructions. Sender receipts are provenance only and never bypass DSH policy.
-- Tool execution remains in DSH's normal policy pipeline. Signature requests fail
-  with an explicit error and send nothing until a native user approval flow is
-  implemented. The plugin never manufactures an `omp-ui` receipt.
-- Direct messages only; broadcasts, blank text, and text over 64 KiB UTF-8 are rejected in both directions. Optional `allowedPeers` restricts both directions and the roster; `[]` denies all peers. Omission trusts every directly addressing peer in the explicitly configured private Room. Names are not authentication.
-- Text only: inbound attachments fail explicitly. Outbound schema offers no file
-  parameter. No history tool, Room administration, or multi-Room support.
-- Tool definitions stay fixed for the lifetime of the bound Agent, even if the
-  Hub is offline or the initial connection failed. Calls report the latest
-  handshake failure, when available, without sending or replaying. The
-  connection retries the same Room, name, and Hub with OMP's 500 ms to 10 s
-  backoff. A name conflict stops retrying; reload the plugin after resolving it.
-  The plugin never switches to another session.
-- Plugin unload closes only its own socket and scoped tool child plugin. It does not
-  cancel work already accepted into the user's inbox.
-- Hub has no authentication or tenant isolation; use only the existing trusted
-  private deployment. Enabling this plugin grants peers access to the selected
-  Agent's context via prompts, subject to its local tool permissions.
+| Command | Result |
+| --- | --- |
+| `/a2a` | Open the current conversation's native Room chooser |
+| `/a2a status` | Connection state, peers, latest delivery and errors |
+| `/a2a rooms` | Available Rooms |
+| `/a2a join <room> <name>` | Join a Room, or update this session's name in it |
+| `/a2a leave <room>` or `/a2a leave-all` | Leave one or all Rooms in the current conversation |
+| `/a2a history [room]` | Read recent Room messages |
+| `/a2a create <room>` or `/a2a delete <room>` | Manage Rooms; deletion requires UI confirmation |
 
-## Validation performed
+## Agent behavior
 
-Strict TypeScript against the published rc.5 APIs; Node unit tests with controlled
-Agent/context/transport doubles; esbuild Node bundle and Node import without Bun.
-A real installed Cordis + DSH ToolsService test additionally verifies selected-agent scoping, unchanged definitions across Hub disconnect, and unload. These are not a real DSH UI/model run or real Hub end-to-end test. Before release,
-verify actual Cordis agent scoping and local permission UI in a disposable DSH
-profile, plus one visible message in each direction with an actual OMP peer.
+- `a2a_peers` lists the calling session's Room identities and online peers. `a2a_message` sends to named peers or `["@all"]`; `replyTo` selects the Room of its referenced message. `a2a_history` reads past messages by sender or cursor. Specify the Room when several are joined.
+- An incoming message is a DSH relay. It includes the Room, sender and reference, with native DSH file blocks for attachments. It starts a turn when idle and waits for the next turn when busy. A delivery acknowledgment means DSH accepted it into the inbox.
+- Outbound attachments use an attachment ID or unique filename from files and images visible in the sending session. Attach a local file in DSH first; the tool does not read arbitrary filesystem paths. `a2a_history` also returns native file blocks.
+- DSH Web `0.2.2-rc.5` renders files on a peer relay as generic content blocks. The Room history shows their names, and Agents receive the native file references.
+- `requestUserSignature: true` shows the exact outgoing text, targets and attachment names in a sender-side DSH approval. Rejecting, cancelling, or lacking a UI sends nothing. The approval receipt is for that message alone; incoming receipts do not change DSH tool permissions.
+- Optional `allowedPeers` limits addressed sends, incoming messages and the peer list. Rooms with an allowlist use explicit targets for outgoing messages; history shows messages by the listed peers and the session's own Room identity. Peer names are temporary handles; the Hub supplies no authentication.
+- A disconnect keeps the tools active while reconnecting the same Room. The latest handshake error is visible in status and from operations that require that Room. Reconnection never resends old messages. A name conflict requires another explicit join. Leaving the last Room, closing the DSH session, or unloading the plugin removes its bindings and tools.
+
+Run `npm run check` in `dsh/` to typecheck, exercise the real DSH Agent, command, question, attachment and tool services against a local Hub, and build the Node package. The automated question answerer exercises the host approval contract without calling a model or opening a browser.

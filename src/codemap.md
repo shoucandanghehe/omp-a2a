@@ -122,7 +122,7 @@ The selected file is authoritative: read, syntax, and schema failures include it
 
 `/a2a save` uses every published Room and name and the shared accepting Hub URL. `saveLocalConnections` atomically writes the first existing config in its format, or creates `.omp/a2a.yml`. It writes one Room in the flat form and multiple Rooms in the `rooms` form, with auto-connect enabled.
 
-The global Hub URL resolver (`src/hub/client.ts:resolveHubUrl`) uses the same authoritative first-existing-file rule under `~/.omp/a2a/`, scanning `config.yml`, `config.yaml`, then `config.json`. Its owner schema trims and requires one nonblank string `hubUrl` and uses `"+": "reject"`; the former `hub_url`/`url` aliases therefore fail as undeclared fields, and the resolved URL has trailing slashes stripped.
+The global Hub URL resolver (`src/hub/config.ts:resolveHubUrl`) uses the same authoritative first-existing-file rule under `~/.omp/a2a/`, scanning `config.yml`, `config.yaml`, then `config.json`. Its owner schema trims and requires one nonblank string `hubUrl` and uses `"+": "reject"`; the former `hub_url`/`url` aliases therefore fail as undeclared fields, and the resolved URL has trailing slashes stripped.
 
 ## Room metadata
 

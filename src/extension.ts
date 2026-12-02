@@ -11,7 +11,8 @@ import {
 	saveLocalDefaults,
 } from "./config";
 import { A2aConsole } from "./console-view";
-import { HubClient, resolveHubUrl } from "./hub/client";
+import { HubClient } from "./hub/client";
+import { resolveHubUrl } from "./hub/config";
 import { decodeBinaryPayload, decodeTextPayload } from "./hub/payload";
 import {
 	ALL_TARGET,
@@ -625,8 +626,8 @@ export default function a2aExtension(
 	const getClient = async (hubUrl: string): Promise<HubClient> => {
 		const state = configState;
 		if (state.status !== "ready" || state.hubUrl !== hubUrl)
-			return await HubClient.connect({ hubUrl });
-		state.client ??= HubClient.connect({ hubUrl }).catch((error: unknown) => {
+			return await HubClient.connect(hubUrl);
+		state.client ??= HubClient.connect(hubUrl).catch((error: unknown) => {
 			state.client = undefined;
 			throw error;
 		});

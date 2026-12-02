@@ -10,8 +10,8 @@ import {
 	HubHttpError,
 	HubTransportError,
 	probeHub,
-	resolveHubUrl,
 } from "../src/hub/client";
+import { resolveHubUrl } from "../src/hub/config";
 import { A2A_PROTOCOL_VERSION } from "../src/hub/realtime-types";
 
 const homes: string[] = [];

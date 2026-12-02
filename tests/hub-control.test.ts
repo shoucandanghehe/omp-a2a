@@ -105,7 +105,7 @@ test("listener metadata stays minimal and configured client URL remains authorit
 		expect(existsSync(join(root, "run", "hub.json"))).toBe(false);
 		expect(existsSync(join(root, "run", "hub.pid"))).toBe(false);
 
-		const client = await HubClient.connect({ hubUrl: `${hub.listenUrl}/` });
+		const client = await HubClient.connect(`${hub.listenUrl}/`);
 		expect(client.baseUrl).toBe(hub.listenUrl);
 		await client.createRoom({ name: "configured-route" });
 		const connection = await A2aConnection.connect({

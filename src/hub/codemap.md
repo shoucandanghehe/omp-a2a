@@ -20,7 +20,8 @@
 | `connection.ts` | Extension-side WebSocket protocol client, bounded handshakes/message requests, serial receive/ack, and graceful close. | `A2aConnection.connect`, `send`, `close`, `A2aConnectionEvents` |
 | `presence.ts` | In-memory Room/name/socket indexes. | `PresenceRegistry`, `Presence`, `NameInUseError` |
 | `store.ts` | Versioned SQLite Room metadata, sequences, Messages, history, atomic deletion, idempotency, and fail-closed schema guard. | `HubStore`, `MessageIdConflictError`, `RoomConflictError`, `UnknownRoomError`, `UnknownReplyTargetError` |
-| `client.ts` | Hub URL resolution and HTTP meta/Room/history client. | `HubClient`, `probeHub`, `connectHub`, `resolveHubUrl`, HTTP error classes |
+| `client.ts` | HTTP metadata, Room and history client for an explicit Hub URL, independent of local configuration. | `HubClient`, `probeHub`, HTTP error classes |
+| `config.ts` | OMP and Claude Code global Hub URL resolution. | `resolveHubUrl` |
 | `realtime-types.ts` | Versioned WebSocket frames, canonical realtime Message decoding, tagged target/approval shapes, public realtime/history types, message identifiers, and canonical references. | protocol types, `decodeRealtimeMessage`, `decodeUserApprovalReceipt`, `A2A_PROTOCOL_VERSION`, reference helpers |
 | `payload.ts` | Exact payload/attachment wire parsing, canonical Base64 decoding, structural attachment-name validation, and text/binary codecs. | codecs, `parseEncodedAttachments`, `validateAttachmentName` |
 | `data-lock.ts` | Exclusive ownership of one Hub data directory. | `HubDataLock`, `HubDataDirInUseError` |

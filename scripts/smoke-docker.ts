@@ -1,4 +1,5 @@
 import { HubClient } from "../src/hub/client";
+import { resolveHubUrl } from "../src/hub/config";
 import { A2aConnection } from "../src/hub/connection";
 import {
 	decodeBinaryPayload,
@@ -14,9 +15,9 @@ function assert(condition: unknown, message: string): asserts condition {
 	if (!condition) throw new Error(`ASSERT: ${message}`);
 }
 
-const client = await HubClient.connect({
-	hubUrl: process.env.OMP_A2A_SMOKE_HUB_URL,
-});
+const client = await HubClient.connect(
+	resolveHubUrl({ hubUrl: process.env.OMP_A2A_SMOKE_HUB_URL }),
+);
 const metaResponse = await fetch(`${client.baseUrl}/v1/meta`);
 assert(
 	metaResponse.ok,
