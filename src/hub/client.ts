@@ -1,9 +1,3 @@
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import { type as omptype } from "@oh-my-pi/omptype";
-import { parseWithSchema } from "../config-document";
-import { a2aRoot } from "../paths";
 import { type A2aRoom, ROOM_NAME_RE } from "../types";
 import {
 	A2A_PROTOCOL_VERSION,
@@ -274,40 +268,6 @@ async function requestJson<T>(options: {
 	}
 }
 
-function stripTrailingSlash(url: string): string {
-	return url.replace(/\/+$/, "");
-}
-
-const globalHubConfigSchema = omptype({
-	hubUrl: omptype("string")
-		.pipe((value) => value.trim())
-		.narrow(
-			(value, context) =>
-				value.length > 0 || context.mustBe("a non-blank string"),
-		),
-	"+": "reject",
-});
-
-/** Resolve Hub URL without starting a process. */
-export function resolveHubUrl(options?: {
-	hubUrl?: string;
-	home?: string;
-}): string {
-	if (options?.hubUrl?.trim()) return stripTrailingSlash(options.hubUrl.trim());
-	const home = options?.home ?? os.homedir();
-	for (const name of ["config.yml", "config.yaml", "config.json"]) {
-		const file = path.join(a2aRoot(home), name);
-		if (!fs.existsSync(file)) continue;
-		const config = parseWithSchema(file, globalHubConfigSchema, {
-			label: "Hub config",
-		});
-		return stripTrailingSlash(config.hubUrl);
-	}
-	throw new Error(
-		"A2A Hub URL is not configured; set hubUrl in the Room or global A2A config",
-	);
-}
-
 export async function probeHub(baseUrl: string): Promise<HubMeta | null> {
 	try {
 		return await new HubClient(baseUrl, {
@@ -319,31 +279,12 @@ export async function probeHub(baseUrl: string): Promise<HubMeta | null> {
 	}
 }
 
-export async function connectHub(options?: {
-	hubUrl?: string;
-	home?: string;
-}): Promise<string> {
-	const baseUrl = resolveHubUrl(options);
-	const meta = await probeHub(baseUrl);
-	if (!meta) {
-		throw new Error(
-			`A2A Hub not reachable at ${baseUrl}. Start it separately with Docker Compose or configure another hubUrl.`,
-		);
-	}
-	if (meta.protocolVersion !== A2A_PROTOCOL_VERSION) {
-		throw new Error(
-			`A2A protocol mismatch: extension=${A2A_PROTOCOL_VERSION}, Hub=${meta.protocolVersion}`,
-		);
-	}
-	return baseUrl;
-}
-
 export class HubClient {
 	#baseUrl: string;
 	#requestTimeoutMs: number;
 
 	constructor(baseUrl: string, options?: { requestTimeoutMs?: number }) {
-		this.#baseUrl = stripTrailingSlash(baseUrl);
+		this.#baseUrl = baseUrl.replace(/\/+$/, "");
 		this.#requestTimeoutMs =
 			options?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 		if (
@@ -356,18 +297,23 @@ export class HubClient {
 		}
 	}
 
-	static async connect(options?: {
-		hubUrl?: string;
-		home?: string;
-		requestTimeoutMs?: number;
-	}): Promise<HubClient> {
-		const baseUrl = await connectHub(options);
-		return new HubClient(
-			baseUrl,
-			options?.requestTimeoutMs === undefined
-				? undefined
-				: { requestTimeoutMs: options.requestTimeoutMs },
-		);
+	static async connect(
+		baseUrl: string,
+		options?: { requestTimeoutMs?: number },
+	): Promise<HubClient> {
+		const client = new HubClient(baseUrl.trim(), options);
+		const meta = await probeHub(client.baseUrl);
+		if (!meta) {
+			throw new Error(
+				`A2A Hub not reachable at ${client.baseUrl}. Start it separately with Docker Compose or configure another hubUrl.`,
+			);
+		}
+		if (meta.protocolVersion !== A2A_PROTOCOL_VERSION) {
+			throw new Error(
+				`A2A protocol mismatch: extension=${A2A_PROTOCOL_VERSION}, Hub=${meta.protocolVersion}`,
+			);
+		}
+		return client;
 	}
 
 	get baseUrl(): string {

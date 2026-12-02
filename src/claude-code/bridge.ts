@@ -9,7 +9,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { rejectionText, signatureFingerprint } from "../approval";
 import { loadLocalConfig } from "../config";
-import { HubClient, resolveHubUrl } from "../hub/client";
+import { HubClient } from "../hub/client";
+import { resolveHubUrl } from "../hub/config";
 import {
 	ALL_TARGET,
 	type MessageRequestTarget,
@@ -389,7 +390,7 @@ export class A2aBridge {
 		if (!this.#hubUrl) throw new Error("A2A Hub URL is not configured");
 		if (this.#client) return this.#client;
 		const hubUrl = this.#hubUrl;
-		const client = await HubClient.connect({ hubUrl });
+		const client = await HubClient.connect(hubUrl);
 		if (this.#hubUrl === hubUrl) this.#client = client;
 		return client;
 	}
