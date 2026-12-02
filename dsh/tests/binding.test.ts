@@ -6,6 +6,14 @@ const hubUrl = "http://127.0.0.1:4173";
 
 test("interactive configuration requires only a credential-free Hub; startup join requires an exact target", () => {
 	assert.deepEqual(validateConfig({ hubUrl: `${hubUrl}/` }), { hubUrl });
+	assert.deepEqual(validateConfig({ hubUrl, language: "zh" }), {
+		hubUrl,
+		language: "zh",
+	});
+	assert.throws(
+		() => validateConfig({ hubUrl, language: "fr" as "en" }),
+		/language/,
+	);
 	assert.throws(
 		() => validateConfig({ hubUrl, sessionId: "" }),
 		/exact sessionId/,

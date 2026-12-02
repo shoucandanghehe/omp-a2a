@@ -166,7 +166,10 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 		return peer;
 	};
 	const harness = await mount(ctx, root);
-	const fork = ctx.plugin(plugin, { hubUrl: hub.client.baseUrl });
+	const fork = ctx.plugin(plugin, {
+		hubUrl: hub.client.baseUrl,
+		language: "en",
+	});
 	await fork;
 	const agent = await harness.create(SessionId("chosen"));
 	const other = await harness.create(SessionId("other"));
@@ -176,7 +179,7 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 	assert.match(missing.text ?? "", /unknown room: absent; reconnecting/);
 	assert.match(
 		(await command(ctx, agent, "/a2a status")).text ?? "",
-		/absent: reconnecting.*unknown room/,
+		/\*\*absent\*\*.*Reconnecting[\s\S]*unknown room/,
 	);
 	await command(ctx, agent, "/a2a leave absent");
 	assert.deepEqual(ctx.tools.schemas(agent), []);
@@ -187,7 +190,7 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 	assert.equal((await command(ctx, agent, "/a2a create beta")).kind, "success");
 	assert.match(
 		(await command(ctx, agent, "/a2a rooms")).text ?? "",
-		/alpha\nbeta/,
+		/alpha[\s\S]*beta/,
 	);
 	const deliveries: DeliveryEvent[] = [];
 	const outbound: RealtimeMessage[] = [];
@@ -208,9 +211,9 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 			const [question] = request.questions;
 			if (question.id === "a2a-rooms") {
 				assert.ok(
-					question.options?.some(({ label }) => label === "Join alpha"),
+					question.options?.some(({ label }) => label === "+ Join alpha"),
 				);
-				return { answers: [{ id: question.id, selected: ["Join alpha"] }] };
+				return { answers: [{ id: question.id, selected: ["+ Join alpha"] }] };
 			}
 			assert.equal(question.id, "a2a-name");
 			assert.match(question.question, /alpha/);
@@ -220,7 +223,7 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 	);
 	assert.deepEqual(await command(ctx, agent, "/a2a"), {
 		kind: "success",
-		text: "Joined alpha as dsh",
+		text: "Joined `alpha` as `dsh`.",
 	});
 	answerMenu();
 	assert.equal(
@@ -293,7 +296,7 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 	);
 	assert.match(
 		textResult(await tool(ctx, agent, "a2a_history", { before: ref })),
-		/"messages":\[\]/,
+		/No messages in `alpha` yet\./,
 	);
 	assert.match(
 		JSON.stringify(
@@ -301,6 +304,34 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 		),
 		/Room conflicts/,
 	);
+	let historyShown = false;
+	const answerHistoryMenu = ctx.on(
+		"user-questions/request",
+		async (request, next) => {
+			if (request.agent !== agent) return await next();
+			const [question] = request.questions;
+			if (question.id === "a2a-rooms") {
+				const active = question.options?.find(({ label }) =>
+					label.startsWith("● alpha"),
+				);
+				assert.ok(active);
+				return { answers: [{ id: question.id, selected: [active.label] }] };
+			}
+			if (question.id === "a2a-room-actions") {
+				return {
+					answers: [{ id: question.id, selected: ["View recent history"] }],
+				};
+			}
+			assert.equal(question.id, "a2a-history");
+			assert.match(question.detail ?? "", /remote report[\s\S]*report\.bin/);
+			historyShown = true;
+			return { answers: [{ id: question.id, selected: ["Close"] }] };
+		},
+		{ global: true },
+	);
+	assert.equal((await command(ctx, agent, "/a2a")).kind, "success");
+	answerHistoryMenu();
+	assert.equal(historyShown, true);
 	const unrelated = await ctx.attachments.saveFile({
 		name: "other-session.bin",
 		data: Buffer.from([9]),
@@ -351,7 +382,7 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 		messageId: "approved",
 		attachments: [attachment.attachmentId],
 	});
-	assert.match(textResult(reply), /"recipients":\["omp","teammate"\]/);
+	assert.match(textResult(reply), /`omp`, `teammate`/);
 	const sent = await until("approved reply crosses Hub", () => outbound[0]);
 	assert.deepEqual(sent.userApproval, { kind: "omp-ui" });
 	assert.equal(sent.replyTo, ref);
@@ -359,7 +390,7 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 	assert.match(prompts[1].questions[0].detail ?? "", /send back the report/);
 	assert.match(prompts[1].questions[0].detail ?? "", /report\.bin/);
 	await until("successful delivery appears in DSH status", async () =>
-		/last delivery to (omp|teammate): delivered/.test(
+		/Last delivery: `(omp|teammate)` — delivered/.test(
 			(await command(ctx, agent, "/a2a status")).text ?? "",
 		),
 	);
@@ -380,25 +411,25 @@ test("DSH commands scope multi-Room tools; native attachment and approval cross 
 	);
 	assert.match(
 		(await command(ctx, agent, "/a2a status")).text ?? "",
-		/beta: connected/,
+		/\*\*beta\*\*.*Connected/,
 	);
 	const port = Number(new URL(hub.client.baseUrl).port);
 	await hub.stop();
 	await until("disconnect reported without unregistering tools", async () =>
-		/beta: reconnecting/.test(
+		/\*\*beta\*\*.*Reconnecting/.test(
 			(await command(ctx, agent, "/a2a status")).text ?? "",
 		),
 	);
 	assert.equal(ctx.tools.schemas(agent).length, 3);
 	hub = await startHub(root, port);
 	await until("Room reconnects after a real Hub restart", async () =>
-		/beta: connected/.test(
+		/\*\*beta\*\*.*Connected/.test(
 			(await command(ctx, agent, "/a2a status")).text ?? "",
 		),
 	);
 	assert.doesNotMatch(
 		(await command(ctx, agent, "/a2a status")).text ?? "",
-		/alpha: connected/,
+		/\*\*alpha\*\*.*Connected/,
 	);
 	await fork.dispose();
 	assert.deepEqual(ctx.tools.schemas(agent), []);
@@ -429,6 +460,7 @@ test("optional startup join never waits on an unresponsive Hub", {
 	const id = SessionId("auto");
 	const fork = ctx.plugin(plugin, {
 		hubUrl: `http://127.0.0.1:${address.port}`,
+		language: "en",
 		sessionId: id,
 		room: "team",
 		name: "dsh",
@@ -445,7 +477,7 @@ test("optional startup join never waits on an unresponsive Hub", {
 	]);
 	assert.match(
 		(await command(ctx, agent, "/a2a status")).text ?? "",
-		/team: connecting/,
+		/\*\*team\*\*.*Connecting/,
 	);
 	await fork.dispose();
 	await until(

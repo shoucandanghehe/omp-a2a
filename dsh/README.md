@@ -17,6 +17,8 @@ dsh plugin --profile web add "$PWD/dsh-omp-a2a-0.1.0.tgz"
 
 This package targets **DSH `0.2.2-rc.5`**. The bundled `omp-a2a` row is disabled by default. In the DSH profile patch, enable it and set `config.hubUrl` to your HTTP(S) Hub origin. Run `dsh --profile web --dump-config` to inspect the resulting configuration. Connect only to a Hub on your trusted private network.
 
+Set `config.language` to `en` or `zh` to choose the plugin's interface and tool-result language. By default the plugin uses the DSH host's locale.
+
 Select the conversation in DSH and run `/a2a` to open its Room chooser. Pick a Room, then enter the name this conversation will use. The chooser shows current membership, peers and delivery status, and can open history or leave a Room. Join another Room to keep both connections. Memberships are live-only. An existing optional `sessionId`/`room`/`name` config still joins that exact session in the background; specify all three together.
 
 ## Commands for people

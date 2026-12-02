@@ -4,28 +4,37 @@ import { AttachmentId } from "@deepseek-ai/dsh-attachment";
 import type {} from "@deepseek-ai/dsh-commands";
 import { SessionId } from "@deepseek-ai/dsh-session";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import { UserQuestionError } from "@deepseek-ai/dsh-user-questions";
+import {
+	UserQuestionError,
+	type UserQuestionService,
+} from "@deepseek-ai/dsh-user-questions";
 import { HubClient } from "../../src/hub/client";
 import { ALL_TARGET } from "../../src/hub/realtime-types";
+import { detectA2aLanguage } from "../../src/locale";
 import { Binding } from "./binding";
 import { type Config, validateConfig } from "./config";
+import {
+	formatHelp,
+	formatHistoryTranscript,
+	formatMessageToolOutput,
+	formatPeersToolOutput,
+	formatRoomDetail,
+	formatRoomOptionLabel,
+	formatRoomsList,
+	formatStatusReport,
+	getUiCopy,
+} from "./ui";
 
 export type { Config } from "./config";
 export const name = "omp-a2a";
 export const inject = ["agents", "commands"];
 
-const HELP = [
-	"/a2a — open the current session's Room chooser",
-	"/a2a rooms — list Rooms on the Hub",
-	"/a2a join <room> <name> — join from the current DSH session",
-	"/a2a leave <room> | leave-all — disconnect this session",
-	"/a2a status — inspect memberships, peers and delivery",
-	"/a2a history [room] — show recent history",
-	"/a2a create <room> | delete <room> — manage Rooms",
-].join("\n");
+const INLINE_JOIN_LIMIT = 4;
 
 export function apply(ctx: Context, input: Config) {
 	const config = validateConfig(input);
+	const language = config.language ?? detectA2aLanguage();
+	const copy = getUiCopy(language);
 	const client = new HubClient(config.hubUrl);
 	const sessions = new Map<
 		Agent,
@@ -49,8 +58,12 @@ export function apply(ctx: Context, input: Config) {
 			await previous.ready;
 			return previous.binding;
 		}
-		const binding = new Binding(agent, client, config, () =>
-			ctx.agents.get(agent.id),
+		const binding = new Binding(
+			agent,
+			client,
+			config,
+			() => ctx.agents.get(agent.id),
+			language,
 		);
 		const fork = agent.ctx.plugin({
 			name: "omp-a2a-session-tools",
@@ -69,7 +82,7 @@ export function apply(ctx: Context, input: Config) {
 						async execute(_args, exec) {
 							if (exec.agent !== agent)
 								throw new Error("Tool caller is not the bound session");
-							return JSON.stringify(binding.status());
+							return formatPeersToolOutput(binding.status(), language);
 						},
 					}),
 				);
@@ -103,11 +116,16 @@ export function apply(ctx: Context, input: Config) {
 							if (exec.agent !== agent)
 								throw new Error("Tool caller is not the bound session");
 							const result = await binding.send(args, exec.signal);
-							return JSON.stringify({
-								ref: result.message.messageRef,
-								replayed: result.replayed,
-								...(!result.replayed ? { recipients: result.recipients } : {}),
-							});
+							return formatMessageToolOutput(
+								{
+									ref: result.message.messageRef,
+									replayed: result.replayed,
+									...(!result.replayed
+										? { recipients: result.recipients }
+										: {}),
+								},
+								language,
+							);
 						},
 					}),
 				);
@@ -158,11 +176,15 @@ export function apply(ctx: Context, input: Config) {
 						async execute(args, exec) {
 							if (exec.agent !== agent)
 								throw new Error("Tool caller is not the bound session");
-							const { files, ...page } = await binding.history(
-								args,
-								exec.signal,
-							);
-							return { text: JSON.stringify(page), files };
+							const { files, room, messages, before, after } =
+								await binding.history(args, exec.signal);
+							return {
+								text: formatHistoryTranscript(room, messages, language, {
+									before,
+									after,
+								}),
+								files,
+							};
 						},
 					}),
 				);
@@ -179,247 +201,433 @@ export function apply(ctx: Context, input: Config) {
 		}
 	}
 
+	async function askChoice(
+		menu: UserQuestionService,
+		agent: Agent,
+		signal: AbortSignal,
+		id: string,
+		question: string,
+		detail: string | undefined,
+		options: readonly string[],
+	): Promise<string | undefined> {
+		const { answers } = await menu.ask({
+			agent,
+			signal,
+			questions: [
+				{
+					id,
+					question,
+					...(detail !== undefined ? { detail } : {}),
+					options: options.map((label) => ({ label })),
+				},
+			],
+		});
+		const answer = answers.find((item) => item.id === id);
+		const selected = answer?.selected[0];
+		return answer?.selected.length === 1 &&
+			answer.custom === undefined &&
+			selected !== undefined &&
+			options.includes(selected)
+			? selected
+			: undefined;
+	}
+
+	async function askText(
+		menu: UserQuestionService,
+		agent: Agent,
+		signal: AbortSignal,
+		id: string,
+		question: string,
+		detail?: string,
+	): Promise<string | undefined> {
+		const { answers } = await menu.ask({
+			agent,
+			signal,
+			questions: [
+				{
+					id,
+					question,
+					...(detail !== undefined ? { detail } : {}),
+				},
+			],
+		});
+		return answers.find((item) => item.id === id)?.custom?.trim();
+	}
+
+	async function confirmDeleteRoom(
+		agent: Agent,
+		room: string,
+		signal: AbortSignal,
+	): Promise<{ kind: "success" | "error"; text: string }> {
+		const questions = agent.ctx.get("userQuestions");
+		if (!questions) return { kind: "error", text: copy.menu.deleteRequiresUi };
+		const approve = copy.menu.deleteApprove;
+		const reject = copy.menu.deleteReject;
+		const id = "a2a-delete";
+		const result = await questions.ask({
+			agent,
+			signal,
+			questions: [
+				{
+					id,
+					question: copy.menu.deleteQuestion,
+					detail: copy.menu.deleteDetail(room),
+					options: [{ label: reject }, { label: approve }],
+					intent: { kind: "approval", approve, reject },
+				},
+			],
+		});
+		const answer = result.answers.find((item) => item.id === id);
+		if (
+			answer?.selected.length !== 1 ||
+			answer.custom !== undefined ||
+			answer.selected[0] !== approve
+		)
+			return { kind: "success", text: copy.menu.roomKept };
+		signal.throwIfAborted();
+		return {
+			kind: "success",
+			text: (await client.deleteRoom(room, { signal }))
+				? copy.menu.deletedRoom(room)
+				: copy.menu.roomNotFound(room),
+		};
+	}
+
+	async function joinRoom(
+		agent: Agent,
+		room: string,
+		peer: string,
+		signal: AbortSignal,
+	): Promise<{ kind: "success" | "error"; text: string }> {
+		const bound = await bind(agent);
+		signal.throwIfAborted();
+		const failure = await bound.join(room, peer);
+		return failure
+			? {
+					kind: "error",
+					text: `${room}: ${failure.error.message}${failure.retrying ? "; reconnecting" : ""}`,
+				}
+			: { kind: "success", text: copy.menu.joinedAs(room, peer) };
+	}
+
 	ctx.commands.register({
 		name: "a2a",
 		description: "Manage A2A Rooms for this DSH session",
 		input: {
-			hint: "rooms | join <room> <name> | leave <room> | status | history [room]",
+			hint: "status | rooms | join <room> <name> | leave <room> | history [room] | help",
 		},
 		async handler({ agent, rawInput, signal }) {
-			let [command, ...args] = rawInput.trim().split(/\s+/);
+			const trimmed = rawInput.trim();
+			const [command, ...args] = trimmed ? trimmed.split(/\s+/) : [];
 			const binding = sessions.get(agent)?.binding;
 			const success = (text: string) => ({ kind: "success" as const, text });
-			const menu = !command ? agent.ctx.get("userQuestions") : undefined;
 			signal.throwIfAborted();
-			if (
-				(!command || command === "status" || command === "help") &&
-				!args.length
-			) {
-				const status = binding?.status() ?? [];
-				const rows = status.map((entry) => {
-					const self = entry.self ? ` as ${entry.self}` : "";
-					const peers = entry.peers.length
-						? ` · peers: ${entry.peers.join(", ")}`
-						: "";
-					const error = entry.error ? ` · ${entry.error}` : "";
-					const delivery = entry.delivery
-						? ` · last delivery to ${entry.delivery.to}: ${entry.delivery.status}${entry.delivery.status === "failed" ? ` (${entry.delivery.error})` : ""}`
-						: "";
-					return `${entry.room}: ${entry.state}${self}${peers}${error}${delivery}`;
-				});
-				const report = `${client.baseUrl}\n${rows.join("\n") || "This session has not joined a Room."}`;
-				if (!menu) return success(`${report}\n\n${HELP}`);
 
-				signal.throwIfAborted();
-				let names: string[] = [];
-				let listingError = "";
+			if (command === "help" && !args.length) {
+				return success(formatHelp(language));
+			}
+
+			if (command === "status" && !args.length) {
+				return success(
+					formatStatusReport(client.baseUrl, binding?.status() ?? [], language),
+				);
+			}
+
+			if (!command) {
+				const menu = agent.ctx.get("userQuestions");
+				if (!menu) {
+					const report = formatStatusReport(
+						client.baseUrl,
+						binding?.status() ?? [],
+						language,
+					);
+					return success(`${report}\n\n${formatHelp(language)}`);
+				}
+
 				try {
-					names = (await client.listRooms({ signal })).map(({ name }) => name);
-				} catch (error) {
-					signal.throwIfAborted();
-					listingError = `\n${error instanceof Error ? error.message : String(error)}`;
-				}
-				const actions: Array<{
-					label: string;
-					command: "join" | "leave" | "create" | "history";
-					room?: string;
-				}> = [];
-				for (const name of names) {
-					if (
-						!status.some(
-							(entry) => entry.room === name && entry.state !== "disconnected",
-						)
-					)
-						actions.push({
-							label: `Join ${name}`,
-							command: "join",
-							room: name,
-						});
-				}
-				for (const state of status) {
-					if (state.state === "connected")
-						actions.push({
-							label: `History · ${state.room}`,
-							command: "history",
-							room: state.room,
-						});
-					if (state.state !== "disconnected")
-						actions.push({
-							label: `Leave ${state.room}`,
-							command: "leave",
-							room: state.room,
-						});
-				}
-				if (!listingError)
-					actions.push({ label: "Create a Room", command: "create" });
-				try {
-					const id = "a2a-rooms";
-					const { answers } = await menu.ask({
-						agent,
-						signal,
-						questions: [
+					while (true) {
+						signal.throwIfAborted();
+						const currentBinding = sessions.get(agent)?.binding;
+						const status = currentBinding?.status() ?? [];
+						let allRooms: string[] = [];
+						let listingError: string | undefined;
+						try {
+							allRooms = (await client.listRooms({ signal })).map(
+								({ name }) => name,
+							);
+						} catch (error) {
+							signal.throwIfAborted();
+							listingError =
+								error instanceof Error ? error.message : String(error);
+						}
+
+						const activeRooms = status.filter(
+							(entry) => entry.state !== "disconnected",
+						);
+						const activeNames = new Set(activeRooms.map(({ room }) => room));
+						const joinable = allRooms.filter((name) => !activeNames.has(name));
+
+						type MainAction =
+							| { kind: "manage"; room: string }
+							| { kind: "join"; room: string }
+							| { kind: "join-picker" }
+							| { kind: "create" }
+							| { kind: "delete-picker" };
+
+						const actions = new Map<string, MainAction>();
+						const options: string[] = [];
+
+						for (const entry of activeRooms) {
+							const label = formatRoomOptionLabel(entry, language);
+							actions.set(label, { kind: "manage", room: entry.room });
+							options.push(label);
+						}
+
+						if (joinable.length <= INLINE_JOIN_LIMIT) {
+							for (const roomName of joinable) {
+								const label = copy.menu.join(roomName);
+								actions.set(label, { kind: "join", room: roomName });
+								options.push(label);
+							}
+						} else {
+							const label = copy.menu.joinPicker(joinable.length);
+							actions.set(label, { kind: "join-picker" });
+							options.push(label);
+						}
+
+						if (!listingError) {
+							actions.set(copy.menu.createAndJoin, { kind: "create" });
+							options.push(copy.menu.createAndJoin);
+							if (allRooms.length > 0) {
+								actions.set(copy.menu.deletePicker, { kind: "delete-picker" });
+								options.push(copy.menu.deletePicker);
+							}
+						}
+						options.push(copy.menu.close);
+
+						const detail = formatStatusReport(
+							client.baseUrl,
+							status,
+							language,
 							{
-								id,
-								question: "A2A Rooms",
-								detail: `${report}${listingError}`,
-								options: [
-									...actions.map(({ label }) => ({ label })),
-									{ label: "Close" },
-								],
+								availableCount: joinable.length,
+								listingError,
+								compact: true,
 							},
-						],
-					});
-					const answer = answers.find((item) => item.id === id);
-					const action =
-						answer?.selected.length === 1 && answer.custom === undefined
-							? actions.find(({ label }) => label === answer.selected[0])
-							: undefined;
-					if (!action) return success(report);
-
-					command = action.command;
-					args = action.room ? [action.room] : [];
-					if (command === "join" || command === "create") {
-						const value = await menu.ask({
+						);
+						const picked = await askChoice(
+							menu,
 							agent,
 							signal,
-							questions: [
-								{
-									id: "a2a-name",
-									question:
-										command === "join"
-											? `Your name in ${action.room}`
-											: "Name the new Room",
-								},
-							],
-						});
-						const name = value.answers
-							.find((item) => item.id === "a2a-name")
-							?.custom?.trim();
-						if (!name) return success("No changes.");
-						args.push(name);
+							"a2a-rooms",
+							copy.title,
+							detail,
+							options,
+						);
+						const action = picked ? actions.get(picked) : undefined;
+						if (!action) {
+							return success(
+								formatStatusReport(client.baseUrl, status, language),
+							);
+						}
+
+						if (action.kind === "manage") {
+							const entry = status.find(({ room }) => room === action.room);
+							if (!entry) continue;
+							const roomOptions = [
+								...(entry.state === "connected" ? [copy.menu.viewHistory] : []),
+								copy.menu.rename(entry.self),
+								copy.menu.leave(entry.room),
+								copy.menu.back,
+								copy.menu.close,
+							];
+							const roomPick = await askChoice(
+								menu,
+								agent,
+								signal,
+								"a2a-room-actions",
+								copy.roomTitle(entry.room),
+								formatRoomDetail(client.baseUrl, entry, language),
+								roomOptions,
+							);
+							if (!roomPick || roomPick === copy.menu.close) {
+								return success(
+									formatStatusReport(client.baseUrl, status, language),
+								);
+							}
+							if (roomPick === copy.menu.back) continue;
+							if (roomPick === copy.menu.viewHistory && currentBinding) {
+								const page = await currentBinding.history(
+									{ room: entry.room },
+									signal,
+								);
+								const transcript = formatHistoryTranscript(
+									entry.room,
+									page.messages,
+									language,
+									{ before: page.before, after: page.after },
+								);
+								await askChoice(
+									menu,
+									agent,
+									signal,
+									"a2a-history",
+									copy.menu.viewHistory,
+									transcript,
+									[copy.menu.close],
+								);
+								return success(transcript);
+							}
+							if (roomPick === copy.menu.leave(entry.room) && currentBinding) {
+								const left = await currentBinding.leave(entry.room);
+								if (currentBinding.status().length === 0) await detach(agent);
+								return success(
+									left
+										? copy.menu.leftRoom(entry.room)
+										: copy.menu.notInRoom(entry.room),
+								);
+							}
+							const newName = await askText(
+								menu,
+								agent,
+								signal,
+								"a2a-name",
+								copy.menu.askPeerName(entry.room),
+							);
+							if (!newName) return success(copy.menu.noChanges);
+							return await joinRoom(agent, entry.room, newName, signal);
+						}
+
+						if (action.kind === "join" || action.kind === "join-picker") {
+							let targetRoom = action.kind === "join" ? action.room : undefined;
+							if (!targetRoom) {
+								const chosen = await askChoice(
+									menu,
+									agent,
+									signal,
+									"a2a-join-pick",
+									copy.menu.chooseRoomToJoin,
+									undefined,
+									[...joinable, copy.menu.back],
+								);
+								if (!chosen || chosen === copy.menu.back) continue;
+								targetRoom = chosen;
+							}
+							const peerName = await askText(
+								menu,
+								agent,
+								signal,
+								"a2a-name",
+								copy.menu.askPeerName(targetRoom),
+							);
+							if (!peerName) return success(copy.menu.noChanges);
+							return await joinRoom(agent, targetRoom, peerName, signal);
+						}
+
+						if (action.kind === "create") {
+							const roomName = await askText(
+								menu,
+								agent,
+								signal,
+								"a2a-room-name",
+								copy.menu.askRoomName,
+							);
+							if (!roomName) return success(copy.menu.noChanges);
+							await client.createRoom({ name: roomName }, { signal });
+							const peerName = await askText(
+								menu,
+								agent,
+								signal,
+								"a2a-name",
+								copy.menu.askPeerName(roomName),
+								copy.menu.askJoinAfterCreate(roomName),
+							);
+							if (!peerName) return success(copy.menu.createdOnly(roomName));
+							return await joinRoom(agent, roomName, peerName, signal);
+						}
+
+						if (action.kind === "delete-picker") {
+							const chosen = await askChoice(
+								menu,
+								agent,
+								signal,
+								"a2a-delete-pick",
+								copy.menu.chooseRoomToDelete,
+								undefined,
+								[...allRooms, copy.menu.back],
+							);
+							if (!chosen || chosen === copy.menu.back) continue;
+							return await confirmDeleteRoom(agent, chosen, signal);
+						}
 					}
 				} catch (error) {
 					if (
 						error instanceof UserQuestionError &&
 						error.code === "NO_PROVIDER"
-					)
-						return success(`${report}\n\n${HELP}`);
+					) {
+						const report = formatStatusReport(
+							client.baseUrl,
+							binding?.status() ?? [],
+							language,
+						);
+						return success(`${report}\n\n${formatHelp(language)}`);
+					}
 					throw error;
 				}
 			}
+
 			const [room, peer] = args;
 			signal.throwIfAborted();
+
 			if (command === "rooms" && !args.length) {
 				const rooms = await client.listRooms({ signal });
-				return success(
-					rooms.length
-						? rooms
-								.map(({ name, displayName }) =>
-									displayName ? `${name} — ${displayName}` : name,
-								)
-								.join("\n")
-						: "No Rooms. Use /a2a create <room>.",
+				const joined = new Set(
+					(binding?.status() ?? [])
+						.filter((entry) => entry.state !== "disconnected")
+						.map((entry) => entry.room),
 				);
+				return success(formatRoomsList(rooms, joined, language));
 			}
+
 			if (command === "join" && args.length === 2) {
-				const bound = await bind(agent);
-				signal.throwIfAborted();
-				const failure = await bound.join(room, peer);
-				return failure
-					? {
-							kind: "error",
-							text: `${room}: ${failure.error.message}${failure.retrying ? "; reconnecting" : ""}`,
-						}
-					: success(`Joined ${room} as ${peer}`);
+				return await joinRoom(agent, room, peer, signal);
 			}
+
 			if (
 				(command === "leave" && args.length === 1) ||
 				(command === "leave-all" && !args.length)
 			) {
-				if (!binding) return success("This session has not joined a Room.");
+				if (!binding) return success(copy.menu.notJoinedAny);
 				const left = await binding.leave(room);
 				if (binding.status().length === 0) await detach(agent);
 				if (!left)
 					return success(
-						room
-							? `${room} was not joined.`
-							: "This session has not joined a Room.",
+						room ? copy.menu.notInRoom(room) : copy.menu.notJoinedAny,
 					);
-				return success(room ? `Left ${room}` : "Left every A2A Room");
+				return success(room ? copy.menu.leftRoom(room) : copy.menu.leftAll);
 			}
+
 			if (command === "history" && args.length <= 1) {
-				if (!binding) return { kind: "error", text: "Join a Room first." };
-				const { messages } = await binding.history({ room }, signal);
-				const text =
-					messages
-						.map(({ ref, from, target, text, attachments }) => {
-							const labels = attachments.map(({ name }) => name);
-							const body = menu
-								? `\n${text
-										.split("\n")
-										.map((line) => `    ${line}`)
-										.join("\n")}\n`
-								: text;
-							return `${ref} · ${from} → ${target.join(", ")}\n${body}${labels.length ? `\nAttachments: ${labels.join(", ")}` : ""}`;
-						})
-						.join("\n\n") || "No messages.";
-				if (menu)
-					await menu.ask({
-						agent,
-						signal,
-						questions: [
-							{
-								id: "a2a-history",
-								question: `A2A history · ${room}`,
-								detail: text,
-								options: [{ label: "Close" }],
-							},
-						],
-					});
-				return success(text);
-			}
-			if (command === "create" && args.length === 1) {
-				await client.createRoom({ name: room }, { signal });
-				return success(`Created ${room}`);
-			}
-			if (command === "delete" && args.length === 1) {
-				const questions = agent.ctx.get("userQuestions");
-				if (!questions)
-					return {
-						kind: "error",
-						text: "Room deletion requires a connected DSH user interface.",
-					};
-				const approve = "Delete Room";
-				const reject = "Keep Room";
-				const id = "a2a-delete";
-				const result = await questions.ask({
-					agent,
+				if (!binding) return { kind: "error", text: copy.menu.joinFirst };
+				const { room: resolvedRoom, messages } = await binding.history(
+					{ room },
 					signal,
-					questions: [
-						{
-							id,
-							question: "Delete this A2A Room?",
-							detail: `Delete ${JSON.stringify(room)} and its message history.`,
-							options: [{ label: reject }, { label: approve }],
-							intent: { kind: "approval", approve, reject },
-						},
-					],
-				});
-				const answer = result.answers.find((item) => item.id === id);
-				if (
-					answer?.selected.length !== 1 ||
-					answer.custom !== undefined ||
-					answer.selected[0] !== approve
-				)
-					return success("Room kept");
-				signal.throwIfAborted();
+				);
 				return success(
-					(await client.deleteRoom(room, { signal }))
-						? `Deleted ${room}`
-						: `Room not found: ${room}`,
+					formatHistoryTranscript(resolvedRoom, messages, language),
 				);
 			}
-			return { kind: "error", text: HELP };
+
+			if (command === "create" && args.length === 1) {
+				await client.createRoom({ name: room }, { signal });
+				return success(copy.menu.createdOnly(room));
+			}
+
+			if (command === "delete" && args.length === 1) {
+				return await confirmDeleteRoom(agent, room, signal);
+			}
+
+			return { kind: "error", text: formatHelp(language) };
 		},
 	});
 

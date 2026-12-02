@@ -1,8 +1,11 @@
+import type { A2aLanguage } from "../../src/locale";
 import { AGENT_NAME_RE, ROOM_NAME_RE } from "../../src/types";
 
 export interface Config {
 	hubUrl: string;
 	allowedPeers?: string[];
+	/** Optional UI language override ("en" or "zh"). Defaults to locale detection. */
+	language?: A2aLanguage;
 	/** Optional startup target. Rooms joined from /a2a are live-only. */
 	sessionId?: string;
 	room?: string;
@@ -22,6 +25,12 @@ export function validateConfig(config: Config): Config {
 		url.pathname !== "/"
 	)
 		throw new Error("hubUrl must be an HTTP(S) origin without credentials");
+	if (
+		config.language !== undefined &&
+		config.language !== "en" &&
+		config.language !== "zh"
+	)
+		throw new Error('language must be "en" or "zh"');
 	if (
 		config.sessionId !== undefined ||
 		config.room !== undefined ||
