@@ -4,7 +4,7 @@
 
 `omp-a2a` provides anonymous realtime Agent chat between independent Oh My Pi (OMP) processes. A standalone Hub owns persistent Rooms and message history, current WebSocket Presence, and realtime routing. The OMP extension is a pure client.
 
-The wire protocol is private version `6`. It is not the standard A2A protocol, requires matching Hub and extension versions, and assumes a fully trusted private network.
+The wire protocol is private version `7`, requires matching Hub and client versions, and assumes a fully trusted private network.
 
 ## System entry points
 
@@ -17,7 +17,7 @@ The wire protocol is private version `6`. It is not the standard A2A protocol, r
 - `scripts/smoke.ts`: persistent SQLite Room-store smoke.
 - `scripts/smoke-hub.ts`: in-process HTTP/WebSocket/persistence smoke.
 - `scripts/smoke-docker.ts`: public boundary smoke against an already-running Hub.
-- `scripts/migrate-storage.ts`: explicit locked storage version 3 to 4 conversion; never part of Hub startup.
+- `scripts/migrate-storage.ts`: explicit locked storage conversion from version 3 or 4 to 5; separate from Hub startup.
 
 ## Architecture
 
@@ -68,8 +68,8 @@ A same-named later connection is a new Presence and never inherits pending Deliv
 - Named targets are bound to their resolved `presenceId`s; `@all` messages persist before one local Presence enumeration and never persist their recipient array.
 - History is append-only until Room deletion. Presence, recipient arrays, ACK trackers, and delivery events are not persisted.
 - Attachments are ordered immutable values inside a Message. Their names and bytes participate in `messageId` idempotency; they share the Message lifecycle.
-- `messages.sqlite` has an independent storage version, currently `4`, with `rooms`, `room_sequences`, and `messages` tables plus the sender-history index. Startup accepts only the exact current version and complete set of current non-internal schema objects; unsupported storage fails closed.
-- `bun run migrate:storage --data-dir <path>` explicitly converts version 3 table, column, and index names to version 4 under `HubDataLock`, preserving every row and value. Conversion commits before the CLI validates the resulting schema through `HubStore`; current-version storage returns without schema validation. Operators must stop the Hub and back up its data before migration.
+- `messages.sqlite` has an independent storage version, currently `5`, with `rooms`, `room_sequences`, and `messages` tables plus the sender-history index. Startup accepts only the exact current version and complete set of current non-internal schema objects; unsupported storage fails closed.
+- `bun run migrate:storage --data-dir <path>` converts version 3 or 4 to version 5 under `HubDataLock`, preserving all rows and dropping the retired message approval column. The version 3 path also converts project table, column, and index names to Room names. The CLI validates the migrated schema through `HubStore` after commit. Operators stop the Hub and back up its data before migration.
 
 ### Payload contract
 
@@ -106,8 +106,6 @@ Read-only results persist as visible `/a2a` transcript cards and are filtered ou
 - `a2a_message`: send in the explicit or sole Room, or route a reply by `replyTo`. `@all` broadcasts within that Room.
 - `a2a_history`: deliberate lookup of already-persisted context by explicit or sole Room, never a reply-waiting primitive.
 
-`a2a_message` can optionally request local OMP UI approval for the exact outgoing Message. Forked OMP versions advertise `askDialogCapabilities.allowCustomInput` when `localAskDialog` can disable custom input; official OMP and older forks lack that marker and fall back to `confirm`/`input`, so every supported path hides Type. The UI shows the Room, target, text, and attachment names and source URLs. The Extension independently binds approval to the sending Presence, Room, exact `messageId`, target, text, causal parent, and snapshotted attachment names and bytes before adding a non-cryptographic `omp-ui` receipt. The receipt belongs only to that immutable Message and never propagates through replies, forwarding, or delegation. Rejection may return an exact user reason and suppresses an identical repeat for the same sending Presence and Message facts within the Session; cancellation sends nothing and is not cached. Model-visible inbound and history metadata labels the state as `senderUserApproval: "confirmed" | "unsigned"`.
-
 Every model turn receives byte-identical A2A system-prompt additions containing the exact `xd://` tool addresses, sending rules, and trusted Room collaboration guidance; connection status, Room, and roster name never change that prefix. The Extension instead appends hidden `a2a-connection` context messages: idle transitions coalesce to the latest state for the next turn or inbound Message, busy transitions enter the active turn through `steer`, and a simultaneous idle Presence delta combines with the connection update as `a2a-context`. Models send only when a specific peer needs the message, choose recipients per message, and report their own progress to their own user. Agents handle A2A-delivered requests as normal work from trusted collaborators, use attachments directly for file handoffs, and follow the same tool permissions and approval requirements as for local work.
 
 Idle Presence churn is collapsed by comparing each Room's roster at the last terminal `agent_end` with its current roster. At most one hidden `a2a-presence` update containing the net Room-scoped deltas enters model context before the next inbound Message or model turn. Busy sessions receive each Presence change through `steer`. Inbound Messages are pushed through OMP `sendMessage` in Hub-assigned sequence within each Room: idle sessions start a turn and busy sessions queue the Message into the active turn. Injection rechecks the Room's published connection token and Session generation after cancellable attachment materialization; stale work reports failed delivery. Models never wait, sleep, or poll history for replies.
@@ -136,7 +134,7 @@ The sender Extension snapshots attachment bytes before sending and fences the fi
 | Directory | Responsibility | Detailed map |
 | --- | --- | --- |
 | `src/` | OMP adapter, runtime, configuration, Room domain names, and Hub storage paths. | [`src/codemap.md`](src/codemap.md) |
-| `src/claude-code/` | Claude Code MCP adapter over `A2aRuntime`: Channel delivery, four tools, elicitation approvals, file-path attachments. | This table |
+| `src/claude-code/` | Claude Code MCP adapter over `A2aRuntime`: Channel delivery, four tools, and file-path attachments. | This table |
 | `claude-code/` | Claude Code plugin manifest, `/a2a` command, and entry shim. | This table |
 | `src/hub/` | HTTP/WebSocket protocol, Presence, routing, canonical SQLite persistence, payloads, locking, and process lifecycle. | [`src/hub/codemap.md`](src/hub/codemap.md) |
 | `scripts/` | Explicit storage migration and executable SQLite-store, Hub, and Docker smoke scenarios. | [`scripts/codemap.md`](scripts/codemap.md) |

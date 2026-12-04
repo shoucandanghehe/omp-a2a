@@ -304,7 +304,7 @@ test("probeHub does not disguise malformed metadata as an unavailable Hub", asyn
 	);
 });
 
-test("history rejects invalid sequences, references, attachments, and approval receipts", async () => {
+test("history rejects invalid sequences, references, attachments, and legacy receipt fields", async () => {
 	const validMessage = {
 		messageId: "client-message",
 		messageRef: "client-test:1",
@@ -341,11 +341,7 @@ test("history rejects invalid sequences, references, attachments, and approval r
 				},
 			],
 		},
-		{ ...validMessage, userApproval: { kind: "other-ui" } },
-		{
-			...validMessage,
-			userApproval: { kind: "omp-ui", unexpected: true },
-		},
+		{ ...validMessage, userApproval: { kind: "omp-ui" } },
 	];
 	let responseIndex = 0;
 	const { baseUrl } = await serve((_request, response) => {
@@ -369,10 +365,7 @@ test("history rejects invalid sequences, references, attachments, and approval r
 		"attachment data is not canonical base64",
 	);
 	await expect(client.history({ room: "client-test" })).rejects.toThrow(
-		"message.userApproval.kind is invalid",
-	);
-	await expect(client.history({ room: "client-test" })).rejects.toThrow(
-		"message.userApproval.unexpected is not allowed",
+		"message.userApproval is not allowed",
 	);
 });
 

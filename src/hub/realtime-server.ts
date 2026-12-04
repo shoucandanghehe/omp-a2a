@@ -8,7 +8,6 @@ import {
 	ALL_TARGET,
 	type ClientFrame,
 	DELIVERY_ACKNOWLEDGE_TIMEOUT_MS,
-	decodeUserApprovalReceipt,
 	isExactGoodbyeFrame,
 	normalizeRequestTarget,
 	type ServerFrame,
@@ -296,13 +295,6 @@ export class RealtimeHub {
 			if (frame.replyTo !== undefined && typeof frame.replyTo !== "string")
 				throw new Error("invalid replyTo");
 			const target = normalizeRequestTarget(frame.target);
-			const userApproval =
-				frame.userApproval === undefined
-					? undefined
-					: decodeUserApprovalReceipt(
-							frame.userApproval,
-							"message.userApproval",
-						);
 
 			const draft: MessageDraft = {
 				messageId: frame.messageId,
@@ -316,7 +308,6 @@ export class RealtimeHub {
 				attachments: frame.attachments,
 				createdAt: Date.now(),
 				replyTo: frame.replyTo,
-				userApproval,
 			};
 			let recipients: Presence[];
 			let appended: MessageAppendResult;

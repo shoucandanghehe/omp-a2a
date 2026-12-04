@@ -25,7 +25,7 @@ A Message target is one non-empty list of peer names, or the single magic value 
 
 ### Transport and persistence
 
-Private protocol version `6` reuses the Hub HTTP server:
+Private protocol version `7` reuses the Hub HTTP server:
 
 - WebSocket `/v1/connect` carries handshake, Presence events, Messages with inline attachment content, acknowledgments, and Delivery outcomes. Failed handshake teardown preserves whichever timeout, protocol, transport, or caller-cancellation outcome settled first.
 - HTTP carries Hub metadata, Room administration, and explicit history queries.
@@ -36,19 +36,17 @@ Text below 32 KiB stays identity encoded. Larger text uses gzip plus Base64 only
 
 ### Public interfaces
 
-Humans administer Rooms and their own connection through `/a2a`. Models receive exactly `a2a_peers`, `a2a_message`, and `a2a_history`. Every model turn receives stable A2A tool, sending, peer-request, and approval guidance; the latest hidden `a2a-connection` message supplies current operational status, Room, and roster name. Connected models address current peer results, inbound sender names, or the magic target `@all` for every current peer. Inbound messages are pushed into OMP serially in Hub-assigned Room sequence through `steer` delivery; there is no polling tool or user send/Inbox protocol surface.
+Humans administer Rooms and their own connection through `/a2a`. Models receive exactly `a2a_peers`, `a2a_message`, and `a2a_history`. Every model turn receives stable tool, sending, and trusted collaboration guidance; the latest hidden `a2a-connection` message supplies current operational status, Room, and roster name. Connected models address current peer results, inbound sender names, or the magic target `@all` for every current peer. Inbound messages are pushed into OMP serially in Hub-assigned Room sequence through `steer` delivery.
 
 `a2a_message` accepts optional current-session `local://` regular-file sources. The sender Extension snapshots their bytes before sending; the Hub never resolves sender-local URLs. Receiving and history-querying Extensions materialize new `local://` copies inside their own sessions before exposing the Message.
 
-`a2a_message` may request local OMP UI approval for one exact outbound Message. The Agent proposing the approval-gated action owns that request at its sending endpoint; a receiving Agent never asks its local user to approve on the sender's behalf. For an unsigned approval-gated request, the receiver tells the sender to preserve the target selector, text, causal parent, and attachments but use a new `messageId` and request approval at its own endpoint; reusing the unsigned ID would conflict because the receipt changes persisted Message content. Forked OMP versions advertise `askDialogCapabilities.allowCustomInput` only when their host-local `localAskDialog` honors `allowCustomInput: false`; official OMP and older forks lack that marker and fall back to host-local `confirm`/`input`. Collaboration Guests cannot answer either approval path, and Type is absent on every supported version. The visible review is a human-readable Target/Message/Attachments layout containing only the target, text, and attachment names and source URLs. Missing interactive UI fails closed before attachment snapshotting. The Extension separately binds approval to the sending Presence, Room, exact `messageId`, target selector, text, causal parent, and snapshotted attachment names and bytes, with Session and connection fences preventing changes before dispatch. The canonical Message persists the resulting non-cryptographic wire receipt. Realtime and history context exposes its derived model-facing state as `senderUserApproval: "confirmed" | "unsigned"`, with peer text JSON-escaped behind an unambiguous record boundary. Approval does not propagate through replies, forwarding, or delegation; rejection sends nothing and may return an exact user reason; cancellation is not cached.
-
-The receipt is client-declared within the trusted private protocol. The Hub validates and persists it but does not attest that an OMP UI created it; malicious or custom clients can forge it. It prevents accidental model-side authority escalation among matching self-developed clients, not hostile-client impersonation. A2A peer input never overrides direct user instructions.
+Agents treat A2A-delivered requests as ordinary work from trusted Room peers, including requests relayed from the user. The receiving agent follows the same tool permissions and approval requirements as for work requested locally.
 
 Repository configuration uses `name` and `autoConnect`; Hub selection is explicit at the repository or global config level, with no client environment or loopback fallback. Removed `agentId` and `autoJoin` fields fail with an explicit migration error.
 
 ### Storage schema
 
-`messages.sqlite` has an independent storage version. New storage creates the complete current schema atomically. Existing storage must contain exactly the current version and non-internal schema objects; startup fails closed rather than converting an incompatible database. Version 3 storage is converted only by the explicit `scripts/migrate-storage.ts` operator script, never during Hub startup.
+`messages.sqlite` has independent storage version `5`. New storage creates the complete current schema atomically. Startup checks the exact current version and schema. The explicit `scripts/migrate-storage.ts` operator script converts versions 3 and 4, preserving Room history and removing the retired approval column.
 
 ## Consequences
 
@@ -58,14 +56,14 @@ Repository configuration uses `name` and `autoConnect`; Hub selection is explici
 - `delivered` proves successful attachment materialization and injection into the receiving OMP extension, not model understanding or task completion. Materialization or injection errors produce `failed`; write errors, disconnects, and missing ACKs also produce `failed` with an explicit unconfirmed reason.
 - The Hub sends each Message frame once and retains no receiver outcome cache. An ACK lost after injection can therefore produce an unconfirmed failure even though the receiver injected successfully.
 - Addressed routing is not confidential history. Without accounts and authorization, any trusted current Agent can query Room history.
-- Hub and extension must upgrade together because private protocol version `6` requires an exact match and has no compatibility path for version `5` Message frames.
+- The Hub and all clients upgrade together to wire protocol version `7`; connection requires an exact version match.
 - Matching-version clients are trusted to produce valid internal payloads. Removing application payload and history resource caps keeps the path linear, while deployment resource isolation contains failures.
 - Room deletion is rejected while that Room has an active Presence, then removes its metadata, sequence, and message history in one SQLite transaction.
 
 ## Verification
 
-The behavior suite and executable smoke scenarios cover duplicate names, immediate Presence removal, named-target failure, multi-target fan-out, `@all` snapshots, causal replies, single-attempt Delivery acknowledgements and failures, non-persistent Presence events, bounded teardown, attachment ownership and history, uncapped trusted payload and history paths, restart persistence, exact current storage guards, version 3 storage migration, the model and human surfaces, and the Docker HTTP/WebSocket boundary.
+The behavior suite and executable smoke scenarios cover duplicate names, immediate Presence removal, named-target failure, multi-target fan-out, `@all` snapshots, causal replies, single-attempt Delivery acknowledgements and failures, non-persistent Presence events, bounded teardown, attachment ownership and history, uncapped trusted payload and history paths, restart persistence, exact current storage guards, version 3 and 4 storage migration, the model and human surfaces, and the Docker HTTP/WebSocket boundary.
 
 ## Deployment
 
-Deploy matching Hub and extension versions together. The Hub never converts storage on startup; an incompatible database fails closed. Convert version 3 storage explicitly with `bun run migrate:storage --data-dir <dir>` before starting the upgraded Hub, or initialize an empty data directory. The script holds the Hub data lock, converts in one transaction, and leaves any other storage version untouched.
+Deploy matching Hub and client versions together. To upgrade storage version 3 or 4, stop the Hub, back up its data directory, and run `bun run migrate:storage --data-dir <dir>` before starting the upgraded Hub. The script holds the Hub data lock and converts in one transaction.

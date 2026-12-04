@@ -45,21 +45,13 @@ function messageBody(message: MaterializedMessageView): UiNode[] {
 	];
 }
 
-function approvalStyle(message: MaterializedMessageView, heading: string) {
-	if (message.userApproval?.kind !== "omp-ui") return {};
-	const title = "Approved by sender's user";
-	return { tone: "success" as const, title, aria: `${heading} · ${title}` };
-}
-
 export const renderInboundMessage: MessageRenderer<MaterializedMessageView> = ({
 	details,
 }) => {
 	if (!details) return;
-	const heading = `A2A ${messageHeading(details)}`;
 	return new UiNode("card", {
-		head: heading,
+		head: `A2A ${messageHeading(details)}`,
 		role: "omp.custom.a2a",
-		...approvalStyle(details, heading),
 		children: messageBody(details),
 	});
 };
@@ -97,15 +89,14 @@ export function renderHistory(
 	if (!details || !("messages" in details)) return renderToolText(result);
 	if (details.messages.length === 0)
 		return [new UiNode("text", { text: "No messages." })];
-	return details.messages.map((message) => {
-		const heading = messageHeading(message);
-		return new UiNode("section", {
-			key: message.messageId,
-			head: heading,
-			...approvalStyle(message, heading),
-			children: messageBody(message),
-		});
-	});
+	return details.messages.map(
+		(message) =>
+			new UiNode("section", {
+				key: message.messageId,
+				head: messageHeading(message),
+				children: messageBody(message),
+			}),
+	);
 }
 
 export function renderMessageCall(args: {
@@ -114,13 +105,11 @@ export function renderMessageCall(args: {
 	text?: string;
 	attachments?: string[];
 	replyTo?: string;
-	requestUserSignature?: boolean;
 }): UiNode[] {
 	const meta = [
 		args.target?.length ? `To ${args.target.join(", ")}` : "",
 		args.room ? `Room ${args.room}` : "",
 		args.replyTo ? `Reply to ${args.replyTo}` : "",
-		args.requestUserSignature ? "approval requested" : "",
 	].filter(Boolean);
 	return [
 		...(meta.length ? [new UiNode("text", { text: meta.join(" · ") })] : []),

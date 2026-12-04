@@ -11,7 +11,7 @@
 | `smoke.ts` | `bun run scripts/smoke.ts` | Canonical SQLite Room store in a temporary data directory. |
 | `smoke-hub.ts` | `bun run scripts/smoke-hub.ts` | Two real in-process HTTP/WebSocket Hubs with temporary persistent storage. |
 | `smoke-docker.ts` | `bun run smoke:docker` | Public HTTP and WebSocket interfaces of an already-running selected Hub. |
-| `migrate-storage.ts` | `bun run migrate:storage` | Version 3 `messages.sqlite` converted to the current storage version under the Hub data lock. |
+| `migrate-storage.ts` | `bun run migrate:storage` | Version 3 or 4 `messages.sqlite` converted to version 5 under the Hub data lock. |
 
 `bun run smoke` executes `bun test`, `smoke.ts`, then `smoke-hub.ts`. Docker is intentionally separate because it needs an already-running container boundary.
 
@@ -92,22 +92,21 @@ Cross the deployed process/network boundary rather than proving another in-proce
 
 ### Goal
 
-Convert version 3 `messages.sqlite` storage to the current version without changing the Hub's fail-closed startup contract.
+Convert version 3 or 4 `messages.sqlite` to version 5, preserving Rooms and history in a separate operator step.
 
 ### Scenario
 
 1. Resolve the data directory exactly like the Hub (`--data-dir`, `OMP_A2A_HUB_DATA_DIR`, then `~/.omp/a2a`) and report `absent` without creating anything when the database is missing.
 2. When the database exists, acquire the Hub data lock so a running Hub blocks conversion.
-3. In one transaction, rename `projects` to `rooms`, `project_sequences` to `room_sequences`, namespace columns to `room`, `project_sequence` to `room_sequence`, and the sender-history index to `messages_room_sender`, and set `user_version` to `4`.
+3. In one transaction, remove the retired message approval column and set `user_version` to `5`. For version 3, rebuild the project-based tables and sender-history index with Room names.
 4. After a `migrated` result, reopen through `HubStore` so its schema guard validates the converted schema; a `current` result is already a no-op and skips reopening.
 5. Report `migrated` or `current`; any other storage version fails before the conversion transaction and therefore without writing.
 
 ### Design rules
 
-- `ALTER TABLE ... RENAME COLUMN` preserves the stored schema text, so no table rebuild and no second copy of the current DDL.
 - Re-running on current storage is a no-op.
 - The migration is explicit operator work; `HubStore` never converts storage during startup.
-- The migration transaction preserves Room metadata, sequences, payloads, attachments, approval receipts, timestamps, and causal references; it preserves every row and value and changes only table, column, and index names and the storage version.
+- The migration preserves Room metadata, sequences, text, attachments, timestamps, and causal references.
 - The post-migration `HubStore` reopen is a schema check after the conversion transaction commits; if that check rejects the database, the committed conversion is not rolled back.
 
 ## Verification matrix
@@ -123,7 +122,7 @@ Convert version 3 `messages.sqlite` storage to the current version without chang
 | Persistent history/restart | yes | no | yes | history only |
 | Attachment wire/history bytes | yes | no | no | yes |
 | Current storage schema guard | yes | no | no | no |
-| Version 3 storage migration | yes | no | no | no |
+| Version 3 and 4 storage migration | yes | no | no | no |
 | Payload boundaries | yes | no | representative payload | representative payload |
 | Actual container/network process | no | no | no | yes |
 

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -21,10 +21,6 @@ import {
 	CHANNEL_NOTIFICATION,
 	INSTRUCTIONS,
 } from "../src/claude-code/bridge";
-import {
-	type DialogLanguage,
-	detectDialogLanguage,
-} from "../src/claude-code/dialogs";
 import { HubClient } from "../src/hub/client";
 import { type HubServerHandle, startHubServer } from "../src/hub/server";
 import { A2aRuntime, type MessageView } from "../src/operations";
@@ -65,9 +61,6 @@ function queue<T>() {
 				});
 			});
 		},
-		get size() {
-			return items.length;
-		},
 	};
 }
 
@@ -75,7 +68,6 @@ async function setup(
 	options: {
 		name?: string | null;
 		pluralConfig?: boolean;
-		language?: DialogLanguage;
 		elicit?: (message: string) => ElicitResult;
 	} = {},
 ) {
@@ -113,7 +105,6 @@ async function setup(
 		cwd: tempDir("omp-a2a-cc-cwd-"),
 		inboxRoot: tempDir("omp-a2a-cc-inbox-"),
 		nameOverride: name ?? undefined,
-		language: options.language ?? "en",
 	});
 	cleanups.push(() => bridge.close());
 
@@ -175,7 +166,8 @@ async function waitFor(check: () => unknown, timeoutMs = 3_000): Promise<void> {
 }
 
 test("auto-connects from the client root config and exchanges messages", async () => {
-	const { peer, peerInbox, bridge, channel, call, projectDir } = await setup();
+	const { peer, peerInbox, bridge, channel, call, projectDir, prompts } =
+		await setup();
 	expect(bridge.projectDir).toBe(projectDir);
 	await waitFor(() => peer.peers().some((p) => p.name === "claude"));
 
@@ -190,11 +182,11 @@ test("auto-connects from the client root config and exchanges messages", async (
 	});
 	const event = await channel.next();
 	expect(event.content).toBe("hi &lt;channel> there");
-	expect(event.meta).toMatchObject({
+	expect(event.meta).toEqual({
 		from: "alice",
 		ref: sent.message.messageRef,
 		target: "claude",
-		sender_user_approval: "unsigned",
+		at: new Date(sent.message.createdAt).toISOString(),
 	});
 
 	const reply = await call("a2a_message", {
@@ -208,7 +200,8 @@ test("auto-connects from the client root config and exchanges messages", async (
 	expect(received.text).toBe("hello back");
 	expect(received.replyTo).toBe(sent.message.messageRef);
 	expect(received.from.name).toBe("claude");
-	expect(received.userApproval).toBeUndefined();
+	expect(received.messageId).toMatch(/^[\da-f-]{36}$/);
+	expect(prompts).toEqual([]);
 
 	const history = await call("a2a_history", { limit: 10 });
 	expect(history.text).toContain('"from":"alice"');
@@ -300,104 +293,8 @@ test("attachments travel as files in both directions", async () => {
 	expect(history.text).toContain(attachments[0]?.path ?? "missing");
 });
 
-test("approved messages carry the user approval receipt", async () => {
-	const { peerInbox, prompts, call } = await setup({
-		elicit: () => ({ action: "accept", content: {} }),
-	});
-	const result = await call("a2a_message", {
-		target: ["alice"],
-		text: "please deploy",
-		requestUserSignature: true,
-	});
-	expect(result.isError).toBe(false);
-	expect(result.text).toContain("with user approval");
-	expect(prompts[0]).toContain("To: alice");
-	expect(prompts[0]).toContain("please deploy");
-	const received = await peerInbox.next();
-	expect(received.userApproval).toEqual({ kind: "omp-ui" });
-});
-
-test("dialogs follow the configured language", async () => {
-	const { prompts, call } = await setup({
-		language: "zh",
-		elicit: () => ({ action: "decline" }),
-	});
-	await call("a2a_message", {
-		target: ["alice"],
-		text: "请部署",
-		requestUserSignature: true,
-	});
-	expect(prompts[0]).toContain("收件人: alice");
-	expect(prompts[1]).toContain("消息已拒绝");
-});
-
-test("language detection uses the runtime locale unless overridden", () => {
-	const chinese = new Intl.DateTimeFormat("zh-CN").resolvedOptions();
-	const locale = spyOn(
-		Intl.DateTimeFormat.prototype,
-		"resolvedOptions",
-	).mockReturnValue(chinese);
-	try {
-		expect(detectDialogLanguage({})).toBe("zh");
-		expect(detectDialogLanguage({ LANG: "en_US.UTF-8" })).toBe("en");
-		expect(detectDialogLanguage({ LANG: "zh_CN.UTF-8" })).toBe("zh");
-		expect(detectDialogLanguage({ A2A_LANG: "en", LANG: "zh_CN.UTF-8" })).toBe(
-			"en",
-		);
-		expect(detectDialogLanguage({ LC_ALL: "en", LC_MESSAGES: "zh" })).toBe(
-			"en",
-		);
-		expect(detectDialogLanguage({ LC_MESSAGES: "zh_TW", LANG: "en" })).toBe(
-			"zh",
-		);
-	} finally {
-		locale.mockRestore();
-	}
-});
-
-test("rejection returns the reason, sends nothing, and suppresses repeats", async () => {
-	let step = 0;
-	const { peerInbox, prompts, call } = await setup({
-		elicit: () =>
-			step++ === 0
-				? { action: "decline" }
-				: { action: "accept", content: { reason: "not now" } },
-	});
-	const args = {
-		target: ["alice"],
-		text: "please deploy",
-		messageId: "fixed-id",
-		requestUserSignature: true,
-	};
-	const first = await call("a2a_message", args);
-	expect(first).toEqual({
-		isError: true,
-		text: "User rejected the A2A message: not now",
-	});
-	const repeat = await call("a2a_message", args);
-	expect(repeat).toEqual({
-		isError: true,
-		text: "User rejected the A2A message: not now",
-	});
-	expect(prompts).toHaveLength(2);
-	await Bun.sleep(100);
-	expect(peerInbox.size).toBe(0);
-});
-
-test("cancelling approval sends nothing and is not remembered", async () => {
-	const { peerInbox, prompts, call } = await setup({
-		elicit: () => ({ action: "cancel" }),
-	});
-	const args = { target: ["alice"], text: "x", requestUserSignature: true };
-	expect((await call("a2a_message", args)).text).toContain("cancelled");
-	expect((await call("a2a_message", args)).text).toContain("cancelled");
-	expect(prompts).toHaveLength(2);
-	await Bun.sleep(100);
-	expect(peerInbox.size).toBe(0);
-});
-
 test("control commands manage connection and Rooms", async () => {
-	const { peer, hubClient, call } = await setup({
+	const { peer, hubClient, call, prompts } = await setup({
 		elicit: () => ({ action: "accept", content: {} }),
 	});
 	expect((await call("a2a_control", { command: "status" })).text).toContain(
@@ -428,6 +325,9 @@ test("control commands manage connection and Rooms", async () => {
 	expect(
 		(await call("a2a_control", { command: "room delete scratch" })).text,
 	).toBe("Deleted Room scratch");
+	expect(prompts).toEqual([
+		'Delete Room "scratch" and its entire message history? This cannot be undone.',
+	]);
 	expect((await hubClient.listRooms()).map((p) => p.name)).toEqual(["team"]);
 });
 

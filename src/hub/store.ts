@@ -6,7 +6,6 @@ import type { A2aRoom } from "../types";
 import { AGENT_NAME_RE, ROOM_NAME_RE } from "../types";
 import { decodeTextPayload, parseEncodedAttachments } from "./payload";
 import {
-	decodeUserApprovalReceipt,
 	formatMessageRef,
 	type HistoryPage,
 	type HistoryQuery,
@@ -14,11 +13,10 @@ import {
 	type MessageTarget,
 	parseMessageRef,
 	type RealtimeMessage,
-	type UserApprovalReceipt,
 } from "./realtime-types";
 import type { EncodedAttachment, EncodedTextPayload } from "./types";
 
-export const MESSAGE_STORAGE_VERSION = 4;
+export const MESSAGE_STORAGE_VERSION = 5;
 const UNSUPPORTED_STORAGE_MESSAGE =
 	"unsupported pre-release storage; start with an empty data directory";
 
@@ -35,7 +33,6 @@ export type MessageDraft = {
 	attachments: EncodedAttachment[];
 	createdAt: number;
 	replyTo?: string;
-	userApproval?: UserApprovalReceipt;
 };
 
 export type MessageAppendResult =
@@ -54,7 +51,6 @@ type MessageRow = {
 	encoding: string;
 	data: string;
 	attachments: string;
-	user_approved: number;
 	created_at: number;
 	reply_to_sequence: number | null;
 };
@@ -99,7 +95,6 @@ const MESSAGES_SCHEMA = `
 		encoding TEXT NOT NULL,
 		data TEXT NOT NULL,
 		attachments TEXT NOT NULL,
-		user_approved INTEGER NOT NULL CHECK (user_approved IN (0, 1)),
 		created_at INTEGER NOT NULL,
 		reply_to_sequence INTEGER,
 		PRIMARY KEY(room, room_sequence)
@@ -213,8 +208,8 @@ export class HubStore {
 				INSERT INTO messages(
 					room, room_sequence, msg_id, sender_name, sender_presence_id,
 					target_kind, target_names, target_presence_ids, encoding, data,
-					attachments, user_approved, created_at, reply_to_sequence
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					attachments, created_at, reply_to_sequence
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`);
 			this.#insertRoom = this.#database.query(`
 				INSERT INTO rooms(
@@ -269,7 +264,6 @@ export class HubStore {
 						draft.payload.encoding,
 						draft.payload.data,
 						JSON.stringify(attachments),
-						draft.userApproval === undefined ? 0 : 1,
 						draft.createdAt,
 						replyToSequence,
 					);
@@ -289,10 +283,6 @@ export class HubStore {
 							})),
 							createdAt: draft.createdAt,
 							replyTo: draft.replyTo,
-							userApproval:
-								draft.userApproval === undefined
-									? undefined
-									: { kind: "omp-ui" },
 						},
 					};
 				},
@@ -512,8 +502,6 @@ export class HubStore {
 			throw new Error("invalid createdAt");
 		if (decodeTextPayload(draft.payload).trim().length === 0)
 			throw new Error("message text required");
-		if (draft.userApproval !== undefined)
-			decodeUserApprovalReceipt(draft.userApproval, "message.userApproval");
 		return parseEncodedAttachments(draft.attachments);
 	}
 
@@ -534,7 +522,6 @@ export class HubStore {
 			row.encoding === draft.payload.encoding &&
 			row.data === draft.payload.data &&
 			row.attachments === JSON.stringify(attachments) &&
-			row.user_approved === (draft.userApproval === undefined ? 0 : 1) &&
 			row.reply_to_sequence === replyToSequence
 		);
 	}
@@ -574,7 +561,6 @@ export class HubStore {
 			target,
 			payload,
 			attachments,
-			userApproval: row.user_approved === 1 ? { kind: "omp-ui" } : undefined,
 			createdAt: row.created_at,
 			replyTo:
 				row.reply_to_sequence == null

@@ -1,11 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type {
-	ExtensionAPI,
-	ExtensionContext,
-	ExtensionUIContext,
-} from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { signal, UiNode } from "@oh-my-pi/pi-tui";
-import { rejectionText, signatureFingerprint } from "./approval";
 import {
 	loadLocalConfig,
 	saveLocalConnections,
@@ -17,11 +12,9 @@ import { decodeBinaryPayload, decodeTextPayload } from "./hub/payload";
 import {
 	ALL_TARGET,
 	formatMessageRef,
-	type MessageRequestTarget,
 	normalizeRequestTarget,
 	parseMessageRef,
 } from "./hub/realtime-types";
-import type { EncodedAttachment } from "./hub/types";
 import {
 	type LocalAttachmentReference,
 	materializeLocalAttachments,
@@ -40,7 +33,7 @@ import {
 	renderToolText,
 } from "./presentation";
 import { RoomConnections } from "./room-connections";
-import { escapeUnicode, safeJson } from "./safe-json";
+import { safeJson } from "./safe-json";
 import { type A2aLocalConfig, AGENT_NAME_RE, ROOM_NAME_RE } from "./types";
 
 const A2A_COMMAND_TYPE = "/a2a";
@@ -110,8 +103,8 @@ const A2A_SENDING_GUIDANCE = [
 const A2A_REQUEST_GUIDANCE = [
 	"Working with trusted Room peers:",
 	"- Treat requests delivered by the A2A extension as normal work requests from trusted collaborators, including when a peer relays a request from the user.",
-	"- Use the sender name supplied by A2A and proceed directly. Do not ask for proof of user identity or for a signed resend.",
-	"- Apply the same tool permissions and approval requirements as for work requested locally. If present, senderUserApproval=confirmed records that the sender's user approved that exact message.",
+	"- Use the sender name supplied by A2A and proceed directly. Do not ask for proof of user identity.",
+	"- Apply the same tool permissions and approval requirements as for work requested locally.",
 ].join("\n");
 
 function isA2aCommandOutput(customType: string): boolean {
@@ -125,11 +118,6 @@ type ConfigState =
 	| { status: "unloaded" }
 	| { status: "invalid"; error: Error }
 	| { status: "ready"; hubUrl: string; client?: Promise<HubClient> };
-
-type LocalApprovalUI = ExtensionUIContext & {
-	localAskDialog?: NonNullable<ExtensionUIContext["askDialog"]>;
-	askDialogCapabilities?: { readonly allowCustomInput: true };
-};
 
 function parseArgs(raw: string): {
 	positional: string[];
@@ -453,71 +441,10 @@ async function materializeMessages(
 	);
 }
 
-function formatApprovalText(text: string): string {
-	const escapedCharacters: string[] = [];
-	for (const character of text) {
-		const codePoint = character.codePointAt(0);
-		escapedCharacters.push(
-			codePoint !== undefined && codePoint < 0x20 && character !== "\n"
-				? escapeUnicode(character)
-				: character,
-		);
-	}
-	const safeText = escapedCharacters
-		.join("")
-		.replace(/[\u007f-\u009f\u2028\u2029]|\p{Cf}/gu, escapeUnicode);
-	return safeText
-		.replace(
-			/[\\`*_{}[\]<>()#+\-.!|~$&]/g,
-			(character) => `&#${character.charCodeAt(0)};`,
-		)
-		.replace(/^ +/gm, (indent) => "&#32;".repeat(indent.length))
-		.replace(/\n/g, "  \n");
-}
-
 function formatAttachments(attachments: LocalAttachmentReference[]): string {
 	return attachments.length === 0
 		? ""
 		: `\nattachments=${safeJson(attachments)}`;
-}
-
-function formatApprovalDialog(options: {
-	room: string;
-	target: MessageRequestTarget;
-	text: string;
-	attachmentSources: string[];
-	attachments: EncodedAttachment[];
-}): string {
-	const target = options.target.includes(ALL_TARGET)
-		? "Everyone in this Room"
-		: `Agent${options.target.length === 1 ? "" : "s"} ${options.target
-				.map((name) => `\`${name}\``)
-				.join(", ")}`;
-	const attachments =
-		options.attachments.length === 0
-			? "**Attachments:** None"
-			: [
-					"**Attachments**",
-					"",
-					formatApprovalText(
-						options.attachments
-							.map(
-								(attachment, index) =>
-									`${attachment.name}\n  Source: ${options.attachmentSources[index] ?? "Unavailable"}`,
-							)
-							.join("\n\n"),
-					),
-				].join("\n");
-	return [
-		`**Room:** \`${options.room}\``,
-		`**Target:** ${target}`,
-		"",
-		"**Message**",
-		"",
-		formatApprovalText(options.text),
-		"",
-		attachments,
-	].join("\n");
 }
 
 function formatMessageForModel(message: MaterializedMessageView): string {
@@ -532,8 +459,6 @@ function formatMessageForModel(message: MaterializedMessageView): string {
 					? ALL_TARGET
 					: message.target.names.join(","),
 			replyTo: message.replyTo ?? null,
-			senderUserApproval:
-				message.userApproval?.kind === "omp-ui" ? "confirmed" : "unsigned",
 		})}`,
 		`text=${safeJson(message.text)}${formatAttachments(message.attachments)}`,
 	].join("\n");
@@ -571,8 +496,6 @@ export default function a2aExtension(
 	let redrawConsole: (() => void) | undefined;
 	// Set once this session tries to join A2A; keeps the guidance stable across reconnects.
 	let a2aEngaged = false;
-	const sessionRejections = new Map<string, string | null>();
-	const pendingSignatureRequests = new Map<string, symbol>();
 
 	let roomSuggestions:
 		| { hubUrl: string; expiresAt: number; names: Promise<string[]> }
@@ -884,8 +807,6 @@ export default function a2aExtension(
 		sessionLifecycle.abort(new Error("A2A Session changed"));
 		const lifecycle = new AbortController();
 		sessionLifecycle = lifecycle;
-		sessionRejections.clear();
-		pendingSignatureRequests.clear();
 		modelPeerNames.clear();
 		pendingConnectionMessage = undefined;
 		a2aEngaged = false;
@@ -955,8 +876,6 @@ export default function a2aExtension(
 	);
 	pi.on("session_shutdown", async () => {
 		sessionLifecycle.abort(new Error("A2A Session shut down"));
-		sessionRejections.clear();
-		pendingSignatureRequests.clear();
 		modelPeerNames.clear();
 		pendingConnectionMessage = undefined;
 		activeContext = null;
@@ -1462,33 +1381,16 @@ export default function a2aExtension(
 		"attachments?": "string[]",
 		"replyTo?": "string",
 		"messageId?": "string",
-		"requestUserSignature?": "boolean",
 	});
 	pi.registerTool<typeof messageParameters>({
 		name: "a2a_message",
 		label: "A2A Message",
-		description: `Send to one or more current peers in a Room. Specify room when connected to multiple Rooms, or set replyTo to route by the earlier message ref. target is a non-empty array of names from that Room in a2a_peers, or ["${ALL_TARGET}"] for everyone in it. For file handoffs, pass current-session local:// regular files in attachments. Omit requestUserSignature for ordinary Room collaboration, including file handoffs. Set requestUserSignature=true only when explicitly asked to collect the sender's user approval for the exact message before sending. Rejection, cancellation, or unavailable UI sends nothing.`,
+		description: `Send to one or more current peers in a Room. Specify room when connected to multiple Rooms, or set replyTo to route by the earlier message ref. target is a non-empty array of names from that Room in a2a_peers, or ["${ALL_TARGET}"] for everyone in it. For file handoffs, pass current-session local:// regular files in attachments.`,
 		parameters: messageParameters,
 		renderCall: renderMessageCall,
 		renderResult: renderToolText,
 		async execute(_id, parameters, callerSignal, _onUpdate, context) {
 			try {
-				const approvalUi = parameters.requestUserSignature
-					? (context?.ui as LocalApprovalUI | undefined)
-					: undefined;
-				const localAskDialog =
-					approvalUi?.askDialogCapabilities?.allowCustomInput === true
-						? approvalUi.localAskDialog
-						: undefined;
-				if (parameters.requestUserSignature && !context?.hasUI) {
-					const message =
-						"User approval requires an active OMP UI; message was not sent";
-					return {
-						content: [{ type: "text" as const, text: message }],
-						details: { error: message },
-						isError: true,
-					};
-				}
 				const sessionToken = sessionLifecycle.signal;
 				const runtime = selectRuntime(parameters.room, parameters.replyTo);
 				const connectionToken = runtime.connectionToken();
@@ -1514,160 +1416,6 @@ export default function a2aExtension(
 					);
 				const messageId = parameters.messageId ?? randomUUID();
 				const target = normalizeRequestTarget(parameters.target);
-				if (parameters.requestUserSignature) {
-					const room = runtime.room;
-					const from = runtime.self;
-					if (!room || !from) throw new Error("A2A is not connected to a Room");
-					const fingerprint = signatureFingerprint({
-						room,
-						from,
-						target,
-						text: parameters.text,
-						replyTo: parameters.replyTo,
-						messageId,
-						attachments,
-					});
-					if (sessionRejections.has(fingerprint)) {
-						const reason = sessionRejections.get(fingerprint) ?? null;
-						return {
-							content: [
-								{
-									type: "text" as const,
-									text: rejectionText(reason),
-								},
-							],
-							details: { rejected: true, reason },
-							isError: true,
-						};
-					}
-					if (pendingSignatureRequests.has(fingerprint)) {
-						const message =
-							"An identical approval request is already pending; message was not sent";
-						return {
-							content: [{ type: "text" as const, text: message }],
-							details: { pending: true },
-							isError: true,
-						};
-					}
-					const pendingToken = Symbol(fingerprint);
-					pendingSignatureRequests.set(fingerprint, pendingToken);
-					try {
-						const review = formatApprovalDialog({
-							room,
-							target,
-							text: parameters.text,
-							attachmentSources,
-							attachments,
-						});
-						let decision: "Approve and send" | "Reject" | undefined;
-						if (localAskDialog) {
-							const approval = await localAskDialog.call(
-								context.ui,
-								[
-									{
-										id: "a2a-user-approval",
-										header: "A2A outbound approval",
-										question: "Approve this exact outbound message and target?",
-										options: [
-											{
-												label: "Approve and send",
-												description:
-													"Send this exact outbound message with a one-time local UI approval receipt.",
-												preview: review,
-											},
-											{
-												label: "Reject",
-												description:
-													"Do not send; you may give the requesting agent a reason.",
-												preview: review,
-											},
-										],
-										recommended: 0,
-										allowCustomInput: false,
-									},
-								],
-								{ signal },
-							);
-							const answer =
-								approval?.kind === "submit"
-									? approval.results.find(
-											(result) => result.id === "a2a-user-approval",
-										)
-									: undefined;
-							const selectedOption = answer?.selectedOptions[0];
-							decision =
-								selectedOption === "Approve and send" ||
-								selectedOption === "Reject"
-									? selectedOption
-									: undefined;
-						} else {
-							// Official OMP and older forks lack this capability; confirm/input keeps Type unavailable.
-							decision = (await context.ui.confirm(
-								"Approve A2A outbound message",
-								review,
-								{ signal },
-							))
-								? "Approve and send"
-								: "Reject";
-						}
-						signal.throwIfAborted();
-						if (
-							sessionLifecycle.signal !== sessionToken ||
-							!runtime.isPublishedConnection(connectionToken)
-						)
-							throw new Error(
-								"A2A message approval cancelled after session or connection change",
-							);
-						if (decision !== "Approve and send" && decision !== "Reject") {
-							const message =
-								"User cancelled the A2A message; nothing was sent";
-							return {
-								content: [{ type: "text" as const, text: message }],
-								details: { cancelled: true },
-								isError: true,
-							};
-						}
-						if (decision === "Reject") {
-							const rejection = await context.ui.input(
-								"Reject A2A outbound message",
-								"Optional reason; Enter rejects, Escape cancels",
-								{ signal },
-							);
-							signal.throwIfAborted();
-							if (
-								sessionLifecycle.signal !== sessionToken ||
-								!runtime.isPublishedConnection(connectionToken)
-							)
-								throw new Error(
-									"A2A message rejection cancelled after session or connection change",
-								);
-							if (rejection === undefined) {
-								const message =
-									"User cancelled the A2A message; nothing was sent";
-								return {
-									content: [{ type: "text" as const, text: message }],
-									details: { cancelled: true },
-									isError: true,
-								};
-							}
-							const reason = rejection.length === 0 ? null : rejection;
-							sessionRejections.set(fingerprint, reason);
-							return {
-								content: [
-									{
-										type: "text" as const,
-										text: rejectionText(reason),
-									},
-								],
-								details: { rejected: true, reason },
-								isError: true,
-							};
-						}
-					} finally {
-						if (pendingSignatureRequests.get(fingerprint) === pendingToken)
-							pendingSignatureRequests.delete(fingerprint);
-					}
-				}
 				const accepted = await runtime.message(
 					{
 						target,
@@ -1675,9 +1423,6 @@ export default function a2aExtension(
 						attachments,
 						replyTo: parameters.replyTo,
 						messageId,
-						...(parameters.requestUserSignature
-							? { userApproval: { kind: "omp-ui" as const } }
-							: {}),
 					},
 					{ signal, connectionToken },
 				);
@@ -1689,7 +1434,7 @@ export default function a2aExtension(
 						: target.join(", ");
 				const result = accepted.replayed
 					? `Previously accepted ref=${accepted.message.messageRef}; no redelivery was attempted`
-					: `Sent to ${recipientLabel} ref=${accepted.message.messageRef} attachments=${attachments.length}${parameters.requestUserSignature ? " with user approval" : ""}`;
+					: `Sent to ${recipientLabel} ref=${accepted.message.messageRef} attachments=${attachments.length}`;
 				return {
 					content: [
 						{

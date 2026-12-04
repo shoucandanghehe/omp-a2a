@@ -81,20 +81,15 @@ test("one runtime path serves discovery, messaging, delivery, and history", asyn
 		target: ["web"],
 		text: "check login",
 		messageId: "runtime-message",
-		userApproval: { kind: "omp-ui" },
 	});
 	expect(accepted).toMatchObject({
 		replayed: false,
-		message: {
-			messageRef: "runtime:1",
-			userApproval: { kind: "omp-ui" },
-		},
+		message: { messageRef: "runtime:1" },
 		recipients: ["web"],
 	});
 	expect(await received).toMatchObject({
 		from: { name: "api" },
 		text: "check login",
-		userApproval: { kind: "omp-ui" },
 	});
 	await expect(api.message({ target: ["api"], text: "self" })).rejects.toThrow(
 		"cannot send to yourself",
@@ -108,7 +103,6 @@ test("one runtime path serves discovery, messaging, delivery, and history", asyn
 		{
 			messageRef: "runtime:1",
 			text: "check login",
-			userApproval: { kind: "omp-ui" },
 		},
 	]);
 
@@ -117,7 +111,6 @@ test("one runtime path serves discovery, messaging, delivery, and history", asyn
 		target: ["web"],
 		text: "check login",
 		messageId: "runtime-message",
-		userApproval: { kind: "omp-ui" },
 	});
 	expect(replayed).toEqual({
 		replayed: true,

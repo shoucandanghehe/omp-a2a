@@ -1,4 +1,4 @@
-export function escapeUnicode(character: string): string {
+function escapeUnicode(character: string): string {
 	const codePoint = character.codePointAt(0);
 	if (codePoint === undefined) return "";
 	if (codePoint <= 0xffff)

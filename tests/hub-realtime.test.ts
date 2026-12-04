@@ -54,6 +54,7 @@ async function connect(
 	baseUrl: string,
 	room: string,
 	name: string,
+	protocolVersion: number = A2A_PROTOCOL_VERSION,
 ): Promise<{ socket: WebSocket; frames: FrameQueue }> {
 	const socket = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/v1/connect`);
 	const frames = new FrameQueue();
@@ -67,7 +68,7 @@ async function connect(
 	socket.send(
 		JSON.stringify({
 			type: "hello",
-			protocolVersion: A2A_PROTOCOL_VERSION,
+			protocolVersion,
 			room,
 			name,
 		}),
@@ -126,7 +127,6 @@ function messageFromDraft(draft: MessageDraft): RealtimeMessage {
 		attachments: draft.attachments,
 		createdAt: draft.createdAt,
 		replyTo: draft.replyTo,
-		userApproval: draft.userApproval,
 	};
 }
 
@@ -204,7 +204,6 @@ function acceptedFrame(
 			payload: encodeTextPayload("accepted"),
 			attachments: [],
 			createdAt: 1,
-			userApproval: undefined,
 		},
 		recipients: [],
 	};
@@ -378,7 +377,6 @@ test("direct messages and broadcasts bind the current concrete Presences", async
 			target: ["web"],
 			payload: encodeTextPayload("check login"),
 			attachments: [],
-			userApproval: { kind: "omp-ui" },
 		}),
 	);
 	const direct = await web.frames.next();
@@ -388,7 +386,6 @@ test("direct messages and broadcasts bind the current concrete Presences", async
 			messageId: "direct-1",
 			messageRef: "chat:1",
 			from: { name: "api" },
-			userApproval: { kind: "omp-ui" },
 		},
 	});
 	if (direct.type !== "message") throw new Error("expected message frame");
@@ -397,7 +394,7 @@ test("direct messages and broadcasts bind the current concrete Presences", async
 		type: "accepted",
 		requestId: "request-direct",
 		replayed: false,
-		message: { userApproval: { kind: "omp-ui" } },
+		message: direct.message,
 		recipients: ["web"],
 	});
 	web.socket.send(JSON.stringify({ type: "delivered", messageId: "direct-1" }));
@@ -418,16 +415,12 @@ test("direct messages and broadcasts bind the current concrete Presences", async
 			attachments: [],
 		}),
 	);
-	const unsignedWeb = await web.frames.next();
-	if (unsignedWeb.type !== "message")
-		throw new Error("expected unsigned message frame");
-	expect(unsignedWeb.message.messageId).toBe("broadcast-1");
-	expect(unsignedWeb.message.userApproval).toBeUndefined();
-	const unsignedTest = await testPeer.frames.next();
-	if (unsignedTest.type !== "message")
-		throw new Error("expected unsigned message frame");
-	expect(unsignedTest.message.messageId).toBe("broadcast-1");
-	expect(unsignedTest.message.userApproval).toBeUndefined();
+	for (const receiver of [web, testPeer]) {
+		expect(await receiver.frames.next()).toMatchObject({
+			type: "message",
+			message: { messageId: "broadcast-1", messageRef: "chat:2" },
+		});
+	}
 	expect(await api.frames.next()).toMatchObject({
 		type: "accepted",
 		requestId: "request-broadcast",
@@ -493,7 +486,6 @@ test("direct messages and broadcasts bind the current concrete Presences", async
 			target: ["web"],
 			payload: encodeTextPayload("check login"),
 			attachments: [],
-			userApproval: { kind: "omp-ui" },
 		}),
 	);
 	const replayed = await api.frames.next();
@@ -510,13 +502,11 @@ test("direct messages and broadcasts bind the current concrete Presences", async
 		throw new Error("expected replacement claim");
 	const history = (await client.history({ room: "chat", from: "api" }))
 		.messages;
-	expect(
-		history.find((message) => message.messageId === "direct-1")?.userApproval,
-	).toEqual({ kind: "omp-ui" });
-	expect(
-		history.find((message) => message.messageId === "broadcast-1")
-			?.userApproval,
-	).toBeUndefined();
+	expect(history.map((message) => message.messageRef)).toEqual([
+		"chat:1",
+		"chat:2",
+		"chat:3",
+	]);
 	const pendingMessage = history.find(
 		(message) => message.messageId === "disconnect-1",
 	);
@@ -699,7 +689,7 @@ test("named targets must all be present and uniquely named", async () => {
 	web.socket.close();
 });
 
-test("the Hub rejects malformed user approval receipts without persistence", async () => {
+test("the Hub rejects wire v6 clients before claiming a Presence", async () => {
 	const dataDir = mkdtempSync(join(tmpdir(), "omp-a2a-realtime-"));
 	roots.push(dataDir);
 	const hub = await startHubServer({
@@ -709,37 +699,22 @@ test("the Hub rejects malformed user approval receipts without persistence", asy
 	});
 	hubs.push(hub);
 	const client = new HubClient(hub.listenUrl);
-	await client.createRoom({ name: "approval-shape" });
-	const api = await connect(hub.listenUrl, "approval-shape", "api");
-	await api.frames.next();
+	await client.createRoom({ name: "compatibility" });
+	const legacy = await connect(hub.listenUrl, "compatibility", "api", 6);
+	expect(await legacy.frames.next()).toMatchObject({
+		type: "error",
+		code: "protocol_mismatch",
+		message: "Hub requires protocol 7",
+	});
+	legacy.socket.terminate();
 
-	const malformedReceipts = [
-		{ kind: "other-ui" },
-		{ kind: "omp-ui", unexpected: true },
-	];
-	for (const [index, userApproval] of malformedReceipts.entries()) {
-		const requestId = `malformed-approval-${index}`;
-		api.socket.send(
-			JSON.stringify({
-				type: "message",
-				requestId,
-				messageId: requestId,
-				target: ["@all"],
-				payload: encodeTextPayload("must not persist"),
-				attachments: [],
-				userApproval,
-			}),
-		);
-		expect(await api.frames.next()).toMatchObject({
-			type: "error",
-			requestId,
-			code: "message_rejected",
-		});
-	}
-	expect((await client.history({ room: "approval-shape" })).messages).toEqual(
-		[],
-	);
-	api.socket.close();
+	const current = await connect(hub.listenUrl, "compatibility", "api");
+	expect(await current.frames.next()).toMatchObject({
+		type: "claimed",
+		protocolVersion: 7,
+		self: { name: "api" },
+	});
+	current.socket.close();
 });
 
 test("message history survives Hub restart while Presence does not", async () => {
@@ -1354,32 +1329,6 @@ test("malformed accepted frames reject the matching request", async () => {
 				return {
 					...accepted,
 					message: { ...accepted.message, unexpected: true },
-				};
-			},
-		},
-		{
-			name: "canonical message with an invalid approval kind",
-			frame(requestId, messageId) {
-				const accepted = acceptedFrame(requestId, messageId);
-				return {
-					...accepted,
-					message: {
-						...accepted.message,
-						userApproval: { kind: "other-ui" },
-					},
-				};
-			},
-		},
-		{
-			name: "canonical message with approval receipt fields",
-			frame(requestId, messageId) {
-				const accepted = acceptedFrame(requestId, messageId);
-				return {
-					...accepted,
-					message: {
-						...accepted.message,
-						userApproval: { kind: "omp-ui", unexpected: true },
-					},
 				};
 			},
 		},

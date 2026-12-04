@@ -668,7 +668,6 @@ const first: MaterializedMessageView = {
 	text: "# literal peer text\n```text\nhello\n```",
 	createdAt: 0,
 	replyTo: "test:0",
-	userApproval: { kind: "omp-ui" },
 	attachments: [{ name: "report.txt", url: "local://a2a/report.txt" }],
 };
 
@@ -697,7 +696,6 @@ test("registered inbound renderer keeps human context and markdown without expos
 		expect(ansi).toContain("literal peer text");
 		expect(ansi).toContain("hello");
 		expect(ansi).toContain("Reply to test:0");
-		expect(ansi).not.toContain("Approved by sender's user");
 		expect(ansi).toContain("report.txt");
 		expect(ansi).toContain("local://a2a/report.txt");
 		expect(ansi).not.toContain("metadata=");
@@ -708,13 +706,6 @@ test("registered inbound renderer keeps human context and markdown without expos
 		const nodes = renderDocument(rendered);
 		expect(nodes.find((node) => node.k === "card")?.p?.head).toBe(
 			"A2A test:1 · sender → receiver",
-		);
-		expect(nodes.find((node) => node.k === "card")?.p?.tone).toBe("success");
-		expect(nodes.find((node) => node.k === "card")?.p?.title).toBe(
-			"Approved by sender's user",
-		);
-		expect(nodes.find((node) => node.k === "card")?.p?.aria).toBe(
-			"A2A test:1 · sender → receiver · Approved by sender's user",
 		);
 		expect(nodes.find((node) => node.k === "md")?.p?.text).toBe(
 			"# literal peer text\n```text\nhello\n```",
@@ -788,7 +779,6 @@ test("registered peer and history tool views preserve roster identity and messag
 		target: { type: "all" },
 		text: "second",
 		attachments: [],
-		userApproval: undefined,
 		replyTo: undefined,
 	};
 	const view = history(
@@ -811,17 +801,6 @@ test("registered peer and history tool views preserve roster identity and messag
 		"Attachments",
 		"test:2 · sender → @all",
 	]);
-	const messageSections = nodes.filter(
-		(node) => node.k === "section" && node.p?.head !== "Attachments",
-	);
-	expect(messageSections.map((node) => node.p?.tone)).toEqual([
-		"success",
-		undefined,
-	]);
-	expect(messageSections.map((node) => node.p?.title)).toEqual([
-		"Approved by sender's user",
-		undefined,
-	]);
 	const empty = history(
 		{ content: [], details: { messages: [] } },
 		options,
@@ -843,7 +822,7 @@ test("registered peer and history tool views preserve roster identity and messag
 	);
 });
 
-test("message tool native preview preserves targets, reply and attachments without claiming approval", () => {
+test("message tool native preview preserves targets, reply and attachments", () => {
 	const { tools } = registeredPresentation();
 	const tool = tools.get("a2a_message");
 	const view = tool?.renderCall?.(
@@ -852,7 +831,6 @@ test("message tool native preview preserves targets, reply and attachments witho
 			text: "message",
 			replyTo: "test:1",
 			attachments: ["local://file.txt"],
-			requestUserSignature: true,
 		},
 		options,
 		theme,
@@ -861,20 +839,16 @@ test("message tool native preview preserves targets, reply and attachments witho
 	const text = nodes
 		.filter((node) => node.k === "text")
 		.map((node) => node.p?.text);
-	expect(text).toEqual([
-		"To one, two · Reply to test:1 · approval requested",
-		"local://file.txt",
-	]);
+	expect(text).toEqual(["To one, two · Reply to test:1", "local://file.txt"]);
 	expect(nodes.find((node) => node.k === "md")?.p?.text).toBe("message");
 	const result = tool?.renderResult?.(
 		{
-			content: [{ type: "text", text: "User rejected the A2A message" }],
-			details: { rejected: true, reason: null },
+			content: [{ type: "text", text: "Local file not found" }],
 		},
 		options,
 		theme,
 	);
 	expect(
 		renderDocument(result).find((node) => node.k === "text")?.p?.text,
-	).toBe("User rejected the A2A message");
+	).toBe("Local file not found");
 });

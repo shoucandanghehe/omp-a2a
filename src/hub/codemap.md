@@ -21,7 +21,7 @@
 | `presence.ts` | In-memory Room/name/socket indexes. | `PresenceRegistry`, `Presence`, `NameInUseError` |
 | `store.ts` | Versioned SQLite Room metadata, sequences, Messages, history, atomic deletion, idempotency, and fail-closed schema guard. | `HubStore`, `MessageIdConflictError`, `RoomConflictError`, `UnknownRoomError`, `UnknownReplyTargetError` |
 | `client.ts` | Hub URL resolution and HTTP meta/Room/history client. | `HubClient`, `probeHub`, `connectHub`, `resolveHubUrl`, HTTP error classes |
-| `realtime-types.ts` | Versioned WebSocket frames, canonical realtime Message decoding, tagged target/approval shapes, public realtime/history types, message identifiers, and canonical references. | protocol types, `decodeRealtimeMessage`, `decodeUserApprovalReceipt`, `A2A_PROTOCOL_VERSION`, reference helpers |
+| `realtime-types.ts` | Versioned WebSocket frames, canonical realtime Message decoding, tagged target shapes, public realtime/history types, message identifiers, and canonical references. | protocol types, `decodeRealtimeMessage`, `A2A_PROTOCOL_VERSION`, reference helpers |
 | `payload.ts` | Exact payload/attachment wire parsing, canonical Base64 decoding, structural attachment-name validation, and text/binary codecs. | codecs, `parseEncodedAttachments`, `validateAttachmentName` |
 | `data-lock.ts` | Exclusive ownership of one Hub data directory. | `HubDataLock`, `HubDataDirInUseError` |
 | `types.ts` | Minimal Hub protocol metadata plus encoded text, binary, and attachment values. | `HubMeta`, encoded payload types |
@@ -44,7 +44,7 @@ Neither public response contains a route, PID, port, start time, or data-directo
 
 ## WebSocket protocol
 
-`A2A_PROTOCOL_VERSION` is `6`.
+`A2A_PROTOCOL_VERSION` is `7`.
 
 ### Handshake
 
@@ -58,9 +58,9 @@ Handshake failure, timeout, or cancellation terminates the unpublished socket an
 
 ### Message request
 
-The client sends `message` with `requestId`, opaque `messageId`, a non-empty request target array of names or `["@all"]`, encoded text payload, ordered encoded attachments, optional `replyTo`, and optional `userApproval: {kind:"omp-ui"}`. Accepted/history Messages use tagged targets: `{type:"agents", names, presenceIds?}` for named delivery or `{type:"all"}` for `@all`.
+The client sends `message` with `requestId`, opaque `messageId`, a non-empty request target array of names or `["@all"]`, encoded text payload, ordered encoded attachments, and optional `replyTo`. Accepted/history Messages use tagged targets: `{type:"agents", names, presenceIds?}` for named delivery or `{type:"all"}` for `@all`.
 
-- A repeated, content-identical `messageId` (including user-approval receipt presence/value) returns the canonical stored Message as `replayed: true` without resolving or enumerating Presence and without delivery. Target names are canonicalized to a sorted unique set before comparison.
+- A repeated, content-identical `messageId` returns the canonical stored Message as `replayed: true` without resolving or enumerating Presence and without delivery. Target names are canonicalized to a sorted unique set before comparison.
 - A new named target resolves every name and binds each resolved `presenceId` before persistence; any missing name, the sender's own name, an empty list, a duplicate, or mixing `@all` with names fails before persistence.
 - A new `@all` target is validated and atomically persisted before `PresenceRegistry` is enumerated exactly once into a local array excluding the sender.
 - `HubStore` validates the Room row, exact text and attachment wire shapes, canonical Base64, valid unique attachment basenames, decoded gzip data, and causal references, then atomically commits one immutable Message—including attachments—and the next Room sequence.
@@ -112,7 +112,6 @@ WebSocket -> Presence
 - the canonical target kind (`all` for `@all`, or `agents` with sorted target names and resolved target `presenceId`s);
 - canonical encoded text and ordered attachment names/content;
 - creation timestamp and optional same-Room causal parent sequence;
-- optional `userApproval: {kind:"omp-ui"}` receipt.
 
 Room recipient arrays, pending ACK records, and Delivery events are not durable facts.
 
@@ -135,13 +134,13 @@ Room create/get/list/delete are synchronous store operations. Listing preserves 
 
 ### Idempotency and causality
 
-Reusing `messageId` with the same Room, sender name, target kind/names, text encoding/data, ordered attachment names/encoding/data, causal parent, and user-approval receipt presence/value returns the canonical stored Message with `replayed: true`. A difference in any compared field raises `MessageIdConflictError`.
+Reusing `messageId` with the same Room, sender name, target kind/names, text encoding/data, ordered attachment names/encoding/data, and causal parent returns the canonical stored Message with `replayed: true`. A difference in any compared field raises `MessageIdConflictError`.
 
 `replyTo` must resolve to an existing message in the same Room or `UnknownReplyTargetError` is raised.
 
 ### Storage schema
 
-`messages.sqlite` carries `MESSAGE_STORAGE_VERSION = 4`, independent of `A2A_PROTOCOL_VERSION`. A new database creates exactly four current non-internal schema objects in one transaction: tables `rooms`, `room_sequences`, and `messages`, plus index `messages_room_sender`; it sets `PRAGMA user_version` to `4`. The `messages` table includes target `presenceId`s and the user-approval flag alongside canonical payload and attachments.
+`messages.sqlite` carries `MESSAGE_STORAGE_VERSION = 5`, independent of `A2A_PROTOCOL_VERSION`. A new database creates exactly four current non-internal schema objects in one transaction: tables `rooms`, `room_sequences`, and `messages`, plus index `messages_room_sender`; it sets `PRAGMA user_version` to `5`. The `messages` table stores target `presenceId`s alongside canonical payload and attachments.
 
 Opening an existing database requires the exact current storage version and exact four-object set of current non-internal tables and indexes. Any missing, changed, or unexpected schema object fails startup with `unsupported pre-release storage; start with an empty data directory`; no schema conversion or fallback runs. SQLite-owned autoindexes remain valid.
 

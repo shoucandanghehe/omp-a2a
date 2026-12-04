@@ -39,7 +39,7 @@ On `session_start` and `session_switch`, the extension:
 
 Hub commands and queries reload the Session configuration. A valid local `hubUrl` wins over the global config, and Room administration uses the pinned Hub while Rooms are tracked. An invalid reload cancels all reconnects and closes the connections before reporting its path-qualified error. `disconnect` and `help` do not require a valid configuration; `save` validates the local file before replacing it.
 
-On `session_shutdown`, the extension aborts Session work and disconnects every Room. A Room disconnect only cancels its own history, sends, approvals, and inbound work. A rejoin waits for that Room's prior teardown. Unexpected close reconnects only the affected Room using its accepting Hub client. A `name_in_use` failure ends the attempt; on a failed rename the previous name remains the reconnect target if its connection is still published.
+On `session_shutdown`, the extension aborts Session work and disconnects every Room. A Room disconnect only cancels its own history, sends, and inbound work. A rejoin waits for that Room's prior teardown. Unexpected close reconnects only the affected Room using its accepting Hub client. A `name_in_use` failure ends the attempt; on a failed rename the previous name remains the reconnect target if its connection is still published.
 
 ### Inbound events
 
@@ -73,7 +73,7 @@ Bare `/a2a` mounts the Room workbench. Tern keeps search as a native field in th
 
 Read-only result commands (`help`/`--help`/`-h`, `hub`, `room`/`room list`, `status`, `peers`, and `history`) publish a visible transcript card whose custom-message title is the trimmed `/a2a` invocation, without triggering a model turn. The `context` hook removes only custom messages whose type is `/a2a` or starts with `/a2a ` before provider requests, preserving the contract that human command output stays outside model context. Mutating action results, connection lifecycle, Presence, delivery, and errors remain transient UI notifications.
 
-`presentation.ts` supplies the inbound message renderer and tool `renderCall`/`renderResult` hooks. The same OMP UI nodes display message references, sender/target names, Markdown text, optional replies, and local attachment URLs in Tern and ANSI. Confirmed sender-user approval uses semantic success colors with hover and accessibility context. Protocol IDs and duplicate metadata stay out of message cards and roster cells. Model content and structured details remain unchanged.
+`presentation.ts` supplies the inbound message renderer and tool `renderCall`/`renderResult` hooks. The same OMP UI nodes display message references, sender/target names, Markdown text, optional replies, and local attachment URLs in Tern and ANSI.
 
 ## Model tool surface
 
@@ -82,14 +82,10 @@ The extension uses the injected ArkType module as the canonical schema authoring
 | Tool | Contract |
 | --- | --- |
 | `a2a_peers` | Lists your own name and addressable peers grouped by Room. |
-| `a2a_message` | Routes by explicit `room`, by `replyTo`, or by the only tracked Room. Conflicting `room` and `replyTo` are rejected; `@all` targets the selected Room. It snapshots optional session-local attachments, shows the Room in the approval preview, and fences dispatch to that same Presence. |
+| `a2a_message` | Routes by explicit `room`, by `replyTo`, or by the only tracked Room. Conflicting `room` and `replyTo` are rejected; `@all` targets the selected Room. It snapshots optional session-local attachments and fences dispatch to the initiating Presence. |
 | `a2a_history` | Queries the explicit or sole Room, with mutually exclusive `before`/`after` cursors and optional `limit` and `from`. It rematerializes attachments into the calling session. |
 
-Approval previews use escaped, wrapping Markdown paragraphs rather than fenced code, preserving literal message text, line breaks, and attachment facts. Both Approve and Reject carry the same complete preview.
-
 Every model turn receives byte-identical A2A system-prompt additions defining the tool contract, when to send and whom to address, and trusted Room collaboration; connection status, Room, and roster name never change that prefix. The Extension instead appends hidden `a2a-connection` context messages and treats the latest as the operational state. Models send only when a specific peer needs the message, choose recipients per message, report their own progress to their own user, and skip acknowledgements. A2A-delivered requests are normal work requests from trusted collaborators. File handoffs use attachments directly, and delegated work follows the same tool permissions and approval requirements as local work. There is no model-side connect/disconnect or Room administration. Sending is fire-and-forget: the model continues other work it already has or ends its turn.
-
-Extension-injected model metadata with `senderUserApproval: "confirmed"` records local UI approval of the exact Message at the sending endpoint. The receipt binds that immutable Message and does not propagate through replies, forwarding, or delegation. `senderUserApproval: "unsigned"` is the default for ordinary collaboration. Peer text is JSON-escaped so it cannot manufacture a second confirmed record. The underlying trusted-client wire receipt remains `userApproval: { kind: "omp-ui" }`; the Hub validates its shape but cannot prove UI provenance.
 
 ## Runtime interface
 
@@ -106,7 +102,7 @@ Its public state includes `connected`, `room`, `name`, `self`, and `publishedTar
 
 Attachment snapshot and materialization combine caller, Session, and published-connection signals. `snapshotLocalAttachments` resolves only current-session `local://` regular files, checks pre/post size stability, validates unique basenames, and encodes bytes. `materializeLocalAttachments` validates all names before creating one session-local `a2a-*` directory, writes files with mode `0600`, and returns references with explicit commit/dispose ownership. Cancellation, a final fence failure, injection failure, or a failed history sibling removes every uncommitted output directory.
 
-`MessageView` is the persistent realtime Message shape with decoded text and attachment bytes replacing encoded wire payloads. Matching private-protocol clients use `A2A_PROTOCOL_VERSION` 5; codecs fail loudly on malformed data and do not enforce application resource caps.
+`MessageView` is the persistent realtime Message shape with decoded text and attachment bytes replacing encoded wire payloads. Matching private-protocol clients use `A2A_PROTOCOL_VERSION` 7; codecs fail loudly on malformed data and do not enforce application resource caps.
 
 ## Configuration contract
 
@@ -156,7 +152,7 @@ OMP callbacks / slash / tools
 
 ## Tests touching this directory
 
-- `extension.test.ts`: registered surfaces, strict invalid-configuration isolation, stable system-prompt/context filtering, help and ArkType contracts, multi-level completion, push-driven tools, Presence notifications, sender-owned approval/rejection and attachment ownership, Session/Room-switch cancellation, outbound send fencing, stale UI suppression, and reconnect intent.
+- `extension.test.ts`: registered surfaces, strict invalid-configuration isolation, stable system-prompt/context filtering, help and ArkType contracts, multi-level completion, push-driven tools, Presence notifications, attachment ownership, Session/Room-switch cancellation, outbound send fencing, stale UI suppression, and reconnect intent.
 - `presentation.test.ts`: exercises registered renderers through the real OMP native and terminal backends; also drives Room workbench list, settings, history and attachment interactions.
 - `local-attachments.test.ts`: `materializeLocalAttachments` rejects unsafe, blank, path-like, control-character, and duplicate names.
 - `operations.test.ts`: published Hub bindings, shared transition teardown, peer snapshots, HTTP and realtime cancellation, new/replayed acceptance, ordered injection, Delivery outcomes, and disconnected-state errors.

@@ -3,10 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	LEGACY_STORAGE_VERSION,
-	migrateStorageV3ToV4,
-} from "../scripts/migrate-storage";
+import { migrateStorage } from "../scripts/migrate-storage";
 import { HubStore } from "../src/hub/store";
 
 const V3_SCHEMA = [
@@ -42,51 +39,35 @@ const V3_SCHEMA = [
 ];
 
 const V4_SCHEMA = [
-	{
-		type: "index",
-		name: "messages_room_sender",
-		sql: "CREATE INDEX messages_room_sender ON messages(room, sender_name, room_sequence)",
-	},
-	{
-		type: "table",
-		name: "messages",
-		sql: `CREATE TABLE messages (
-			room TEXT NOT NULL,
-			room_sequence INTEGER NOT NULL,
-			msg_id TEXT NOT NULL UNIQUE,
-			sender_name TEXT NOT NULL,
-			sender_presence_id TEXT NOT NULL,
-			target_kind TEXT NOT NULL,
-			target_names TEXT,
-			target_presence_ids TEXT,
-			encoding TEXT NOT NULL,
-			data TEXT NOT NULL,
-			attachments TEXT NOT NULL,
-			user_approved INTEGER NOT NULL CHECK (user_approved IN (0, 1)),
-			created_at INTEGER NOT NULL,
-			reply_to_sequence INTEGER,
-			PRIMARY KEY(room, room_sequence)
-		)`,
-	},
-	{
-		type: "table",
-		name: "room_sequences",
-		sql: `CREATE TABLE room_sequences (
-			room TEXT PRIMARY KEY NOT NULL,
-			next_sequence INTEGER NOT NULL
-		)`,
-	},
-	{
-		type: "table",
-		name: "rooms",
-		sql: `CREATE TABLE rooms (
-			name TEXT PRIMARY KEY,
-			display_name TEXT,
-			description TEXT,
-			created_at INTEGER NOT NULL,
-			created_by_cwd TEXT
-		)`,
-	},
+	`CREATE TABLE rooms (
+		name TEXT PRIMARY KEY,
+		display_name TEXT,
+		description TEXT,
+		created_at INTEGER NOT NULL,
+		created_by_cwd TEXT
+	)`,
+	`CREATE TABLE room_sequences (
+		room TEXT PRIMARY KEY NOT NULL,
+		next_sequence INTEGER NOT NULL
+	)`,
+	`CREATE TABLE messages (
+		room TEXT NOT NULL,
+		room_sequence INTEGER NOT NULL,
+		msg_id TEXT NOT NULL UNIQUE,
+		sender_name TEXT NOT NULL,
+		sender_presence_id TEXT NOT NULL,
+		target_kind TEXT NOT NULL,
+		target_names TEXT,
+		target_presence_ids TEXT,
+		encoding TEXT NOT NULL,
+		data TEXT NOT NULL,
+		attachments TEXT NOT NULL,
+		user_approved INTEGER NOT NULL CHECK (user_approved IN (0, 1)),
+		created_at INTEGER NOT NULL,
+		reply_to_sequence INTEGER,
+		PRIMARY KEY(room, room_sequence)
+	)`,
+	"CREATE INDEX messages_room_sender ON messages(room, sender_name, room_sequence)",
 ];
 
 const roots: string[] = [];
@@ -159,6 +140,10 @@ const messages = [
 		null,
 	],
 ];
+const messagesWithoutReceipts = messages.map((row) => [
+	...row.slice(0, 11),
+	...row.slice(12),
+]);
 
 function normalizeSchema(sql: string): string {
 	return sql.replace(/\s+/g, " ").trim();
@@ -178,47 +163,49 @@ afterEach(() => {
 		rmSync(root, { recursive: true, force: true });
 });
 
-/** Builds the exact schema written by a version 3 Hub, without current HubStore. */
-function createV3Database(): string {
+/** Builds the old schema without relying on the current HubStore. */
+function createLegacyDatabase(version: 3 | 4 = 3): string {
 	const root = mkdtempSync(join(tmpdir(), "omp-a2a-storage-migration-"));
 	roots.push(root);
 	const databasePath = join(root, "messages.sqlite");
 	const database = new Database(databasePath);
 	database.transaction(() => {
-		for (const sql of V3_SCHEMA) database.run(sql);
-		database.run(`PRAGMA user_version = ${LEGACY_STORAGE_VERSION}`);
+		const v3 = version === 3;
+		for (const sql of v3 ? V3_SCHEMA : V4_SCHEMA) database.run(sql);
+		database.run(`PRAGMA user_version = ${version}`);
+		const rooms = v3 ? "projects" : "rooms";
+		const sequences = v3 ? "project_sequences" : "room_sequences";
 		database.run(
-			"INSERT INTO projects VALUES ('billing', 'Billing Room', 'Persistent history', 1, '/repo')",
+			`INSERT INTO ${rooms} VALUES ('billing', 'Billing Room', 'Persistent history', 1, '/repo')`,
 		);
-		database.run("INSERT INTO projects VALUES ('search', NULL, NULL, 2, NULL)");
+		database.run(`INSERT INTO ${rooms} VALUES ('search', NULL, NULL, 2, NULL)`);
 		database.run(
-			"INSERT INTO project_sequences VALUES ('billing', 8), ('search', 2)",
+			`INSERT INTO ${sequences} VALUES ('billing', 8), ('search', 2)`,
 		);
-		const insert = database.query(`
-			INSERT INTO messages(
-				project, project_sequence, msg_id, sender_name, sender_presence_id,
-				target_kind, target_names, target_presence_ids, encoding, data,
-				attachments, user_approved, created_at, reply_to_sequence
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`);
+		const insert = database.query(
+			"INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		);
 		for (const row of messages) insert.run(...row);
 	})();
 	database.close();
 	return databasePath;
 }
 
-test("version 3 storage migrates to exact version 4 schema with every value preserved", () => {
-	const databasePath = createV3Database();
+test.each([3, 4] as const)("v%i history migrates intact", (version) => {
+	const databasePath = createLegacyDatabase(version);
 
-	expect(migrateStorageV3ToV4(databasePath)).toBe("migrated");
+	expect(migrateStorage(databasePath)).toBe("migrated");
 
 	const database = new Database(databasePath);
 	expect(database.query("PRAGMA user_version").get()).toEqual({
-		user_version: 4,
+		user_version: 5,
 	});
-	expect(readSchema(database)).toEqual(
-		V4_SCHEMA.map((row) => ({ ...row, sql: normalizeSchema(row.sql) })),
-	);
+	expect(
+		database
+			.query<{ name: string }, []>("PRAGMA table_info(messages)")
+			.all()
+			.map((column) => column.name),
+	).not.toContain("user_approved");
 	expect<unknown>(
 		database.query("SELECT * FROM rooms ORDER BY name").values(),
 	).toEqual([
@@ -235,7 +222,7 @@ test("version 3 storage migrates to exact version 4 schema with every value pres
 		database
 			.query("SELECT * FROM messages ORDER BY room, room_sequence")
 			.values(),
-	).toEqual(messages);
+	).toEqual(messagesWithoutReceipts);
 	database.close();
 
 	const store = new HubStore(databasePath);
@@ -251,7 +238,6 @@ test("version 3 storage migrates to exact version 4 schema with every value pres
 		presenceIds: ["presence-web", "presence-test"],
 	});
 	expect(history[0]?.attachments).toEqual(JSON.parse(attachments));
-	expect(history[0]?.userApproval).toEqual({ kind: "omp-ui" });
 	expect(history[1]?.target).toEqual({ type: "all" });
 	expect(history[1]?.replyTo).toBe("billing:1");
 	expect(history[2]?.target).toEqual({ type: "agents", names: ["test"] });
@@ -265,32 +251,44 @@ test("version 3 storage migrates to exact version 4 schema with every value pres
 		},
 		{ name: "search", createdAt: 2 },
 	]);
+	const continued = store.append({
+		messageId: "after-migration",
+		room: "billing",
+		from: { name: "api", presenceId: "new-api" },
+		target: { type: "all" },
+		payload: { encoding: "identity", data: "continued" },
+		attachments: [],
+		createdAt: 105,
+		replyTo: "billing:1",
+	});
+	expect(continued.message.messageRef).toBe("billing:9");
+	expect(continued.message.replyTo).toBe("billing:1");
 	store.close();
 });
 
 test("migration is a no-op on current storage on the second run", () => {
-	const databasePath = createV3Database();
+	const databasePath = createLegacyDatabase(4);
 
-	expect(migrateStorageV3ToV4(databasePath)).toBe("migrated");
-	expect(migrateStorageV3ToV4(databasePath)).toBe("current");
+	expect(migrateStorage(databasePath)).toBe("migrated");
+	expect(migrateStorage(databasePath)).toBe("current");
 
 	const database = new Database(databasePath);
 	expect<unknown>(
 		database
 			.query("SELECT * FROM messages ORDER BY room, room_sequence")
 			.values(),
-	).toEqual(messages);
+	).toEqual(messagesWithoutReceipts);
 	database.close();
 });
 
 test("unknown storage versions fail loudly without converting", () => {
-	const databasePath = createV3Database();
+	const databasePath = createLegacyDatabase();
 	const database = new Database(databasePath);
 	database.run("PRAGMA user_version = 1");
 	const schemaBefore = readSchema(database);
 	database.close();
 
-	expect(() => migrateStorageV3ToV4(databasePath)).toThrow(
+	expect(() => migrateStorage(databasePath)).toThrow(
 		"unsupported storage version 1",
 	);
 	const unchanged = new Database(databasePath);

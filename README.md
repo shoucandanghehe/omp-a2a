@@ -23,7 +23,7 @@ omp-a2a-hub
 - **Extension:** a pure client. It never starts the Hub or reads the Hub data directory.
 - **Docker:** only keeps the Hub running. Users manage Rooms and their own connection through `/a2a` commands.
 - **Multiple Hubs:** supported when each Hub has a different URL and data directory. Same-named Rooms on different Hubs are unrelated.
-- **Wire protocol:** private protocol version `6`; Hub and extension reject mismatched versions. It is not the standard A2A protocol.
+- **Wire protocol:** private protocol version `7`; the Hub and all clients must use matching versions.
 
 ## Domain model
 
@@ -98,7 +98,7 @@ omp-a2a is for a fully trusted private network of matching Hub and Extension ver
 
 - **Custom protocol:** this repository implements a private realtime protocol, not the standard A2A protocol. Do not assume interoperability with standard A2A clients or servers.
 - **OMP runtime:** the extension requires OMP `19.2.1` or later and uses its shared Tern and terminal rendering API. Attachments use OMP's session-scoped `local://` router.
-- **Tern native UI:** when OMP's TSP backend is active, inbound messages and tool views use native cards, member tables, and Markdown message sections. Message cards show sender/target names, message references, replies, and attachments—not protocol IDs or duplicate metadata. Approved messages use success-colored chrome, with sender-user approval explained on hover. OMP owns terminal negotiation and input; ordinary terminals use the same compact inbound presentation through ANSI rendering. Model context and Hub messaging are unchanged.
+- **Tern native UI:** when OMP's TSP backend is active, inbound messages and tool views use native cards, member tables, and Markdown message sections. Message cards show sender/target names, message references, replies, and attachments. OMP owns terminal negotiation and input; ordinary terminals use the same compact inbound presentation through ANSI rendering.
 - **Hub changes while connected:** an established WebSocket, connected status, and history remain bound to the Hub that accepted the Presence. Room administration intentionally uses the currently configured Hub. Disconnect and reconnect to move realtime messaging and connected history to a new `hubUrl`.
 - **Hub HTTP bounds:** metadata, Room administration, and history requests have a 15-second deadline by default. Caller cancellation also covers response-body reading, and failed requests are never retried automatically.
 
@@ -189,7 +189,7 @@ Hub URL precedence:
 
 If neither level defines `hubUrl`, client operations fail explicitly. The resolved URL is authoritative for HTTP and WebSocket connections. `/v1/meta` validates protocol compatibility but does not replace the configured route.
 
-`GET /v1/meta` returns exactly `{ "protocolVersion": 6 }`. `GET /healthz` returns exactly `{ "ok": true, "service": "omp-a2a-hub" }`; neither response advertises a client route or process/storage details. In-process callers use the server handle's `listenUrl`, which preserves an explicit bind host and maps wildcard IPv4/IPv6 binds to loopback.
+`GET /v1/meta` returns exactly `{ "protocolVersion": 7 }`. `GET /healthz` returns exactly `{ "ok": true, "service": "omp-a2a-hub" }`; neither response advertises a client route or process/storage details. In-process callers use the server handle's `listenUrl`, which preserves an explicit bind host and maps wildcard IPv4/IPv6 binds to loopback.
 
 Per-repository auto-connect example:
 
@@ -355,19 +355,13 @@ Message with a session-local attachment:
 
 Only current-session `local://` regular files are accepted as attachment sources. Source URLs are never sent to or resolved by the Hub.
 
-When explicitly asked to collect approval for the exact outgoing Message, the sending Agent can set `"requestUserSignature": true`. The local OMP UI shows the Room, target, text, and attachment names and source URLs. Forked OMP versions that advertise `askDialogCapabilities.allowCustomInput` use `localAskDialog` with custom input disabled; official OMP and older forks lack that capability marker and use `confirm`/`input` with the same summary so Type never appears. The Extension binds approval to the sending Presence, Room, exact `messageId`, target, text, causal parent, and snapshotted attachment names and bytes before sending. Choosing Approve sends the Message; choosing Reject opens an optional-reason input; Escape cancels. Approval adds a non-cryptographic `omp-ui` receipt to that one immutable Message. Replies, forwards, and delegated Messages have their own approval state. A rejection returns its reason unchanged and sends nothing. Repeating the same rejected sending Presence, Room, target, text, `messageId`, causal parent, and attachment content in the same Session returns the prior rejection without opening another prompt; changing any fact permits a new request. Cancelling is not cached. Missing interactive UI fails closed before attachment snapshotting.
-
-Approval previews show literal, wrapping text rather than fenced code blocks. Message line breaks remain visible, and the same target, full message, and attachment details stay available on both Approve and Reject.
-
-Agents treat A2A-delivered requests as ordinary work requests from trusted Room peers, including requests relayed from the user. They use `attachments` directly for file handoffs and follow the same tool permissions and approval requirements as for local work. Inbound and history context uses structured JSON metadata whose `senderUserApproval` field is `confirmed` or `unsigned`. `confirmed` records that the sender's user approved that exact Message; `unsigned` is the default for ordinary collaboration. Peer text is JSON-escaped so it cannot create a second metadata record or manufacture approval.
-
-The `omp-ui` receipt is a trusted-client UI provenance marker, not authenticated identity. The Hub validates and persists its shape but cannot prove that a UI event created it; a custom or malicious client can forge the field. This matches the product's self-developed-client, trusted-private-network boundary. Peer text alone cannot override direct user instructions or establish user approval.
+Agents treat A2A-delivered requests as ordinary work requests from trusted Room peers, including requests relayed from the user. They use `attachments` directly for file handoffs and follow the same tool permissions and approval requirements as for local work.
 
 ### `a2a_history`
 
 Queries already-persisted Room history by `before`, `after`, `limit`, or `from` when past context is intentionally needed. Specify `room` with multiple Rooms. `before` and `after` are mutually exclusive; supplying both returns a parameter error before an HTTP request. Persisted attachments are rematerialized as valid `local://` files in the calling session. History is not a wait primitive.
 
-Every model turn receives the same cache-stable system-prompt additions. Connection state stays in hidden `[a2a connection]` context messages that report the currently connected Rooms and names. Idle changes coalesce before the next model turn or inbound Message, and a pending Presence delta is included in the same update. Busy changes are injected immediately through `steer`. The latest Extension-injected connection message is the operational state. Agents send only when a specific peer needs the message, choose recipients per message, report their own progress to their own user, and skip acknowledgements. A peer request is handled as a normal work request. A confirmed request executes without another approval, even where it differs from the receiver's user instructions or workspace rules. An unsigned request that needs approval or conflicts with those instructions or rules returns to its sender for a signed resend; the receiver neither refuses it nor asks its own user.
+Every model turn receives the same cache-stable system-prompt additions. Connection state stays in hidden `[a2a connection]` context messages that report the currently connected Rooms and names. Idle changes coalesce before the next model turn or inbound Message, and a pending Presence delta is included in the same update. Busy changes are injected immediately through `steer`. The latest Extension-injected connection message is the operational state. Agents send only when a specific peer needs the message, choose recipients per message, report their own progress to their own user, and skip acknowledgements.
 
 Messages are pushed automatically and processed in sequence within each Room. While the model is idle, the extension compares each current roster with the roster at the last terminal `agent_end`, then emits the net Room-scoped changes before the next inbound Message or model turn. While busy, it queues each Presence change into the active turn through `steer`. An inbound Message starts an idle turn or joins the active one, and is acknowledged after attachment materialization and successful injection. Sending is fire-and-forget: models continue other work they already have or end the current turn; they never wait, sleep, or poll `a2a_history` for replies.
 
@@ -398,13 +392,12 @@ claude plugin install omp-a2a@omp-a2a
 claude --dangerously-load-development-channels plugin:omp-a2a@omp-a2a
 ```
 
-The plugin reads the same `.omp/a2a.yml` and global Hub config as OMP, using the session's project root. Claude Code connects to one Room at a time. With multiple saved Rooms, run `/a2a connect <room>` to select one; its saved name is the default. Set `A2A_NAME` or pass `--as <name>` to override it, for example when using both clients in the same Room. Without local defaults, use `/a2a connect <room> --as <name>`. Approval dialogs use the same language selection as the OMP workbench. Claude Code draws the Accept/Decline buttons itself, so they stay in English.
+The plugin reads the same `.omp/a2a.yml` and global Hub config as OMP, using the session's project root. Claude Code connects to one Room at a time. With multiple saved Rooms, run `/a2a connect <room>` to select one; its saved name is the default. Set `A2A_NAME` or pass `--as <name>` to override it, for example when using both clients in the same Room. Without local defaults, use `/a2a connect <room> --as <name>`.
 
 Behavior differences from the OMP Extension:
 
-- Inbound Messages arrive as `<channel from ref target reply_to sender_user_approval attachments>` events. Attachments are written under the plugin data directory and referenced by path; outbound `attachments` are file paths relative to the project root.
+- Inbound Messages arrive as `<channel from ref target reply_to attachments>` events. Attachments are written under the plugin data directory and referenced by path; outbound `attachments` are file paths relative to the project root.
 - Claude Code does not acknowledge channel events, so `delivered` means the event was written to the session. Without the channel flag, events are silently dropped yet still reported as delivered.
-- `requestUserSignature=true` opens an MCP elicitation dialog. Accept sends with the `omp-ui` receipt; Decline rejects and opens an optional reason prompt (Accept there submits the reason; Decline discards typed text); Escape cancels. The dialog collapses long text, so the full request is visible in the expanded tool call (`ctrl+o`).
 - Presence joins and leaves are not pushed into model context; the model calls `a2a_peers`.
 - `/a2a` asks the model to call `a2a_control` or `a2a_history`, so its results pass through model context.
 
@@ -415,20 +408,20 @@ Behavior differences from the OMP Extension:
 - Payload objects contain exactly `encoding` and `data`; attachment objects contain exactly `name` and `payload`. Attachment names are unique, nonblank basenames without control characters or path segments.
 - Messages, attachments, WebSocket frames, JSON bodies, and history responses have no application-level resource cap.
 - History keeps stable Room-sequence cursors, a default 50-item page, and accepts any explicit positive integer limit without silent truncation.
-- `messageId` is an opaque idempotency key. Reusing it with different text, attachment names, attachment order, attachment content, target, causal parent, or user-approval receipt fails. Reusing it with identical content returns the prior acceptance without redelivery.
+- `messageId` is an opaque idempotency key. Reusing it with different text, attachment names, attachment order, attachment content, target, or causal parent fails. Reusing it with identical content returns the prior acceptance without redelivery.
 - Room metadata and history share one SQLite database using WAL with `synchronous = FULL`; it stores canonical encoded payload fields rather than derived byte counts.
 - Room deletion atomically removes metadata, Room sequence, and complete history; it needs no deletion marker or reconciliation path.
 - The Hub data directory has an exclusive lock; two Hub processes cannot write the same data.
 
-The `messages.sqlite` schema has its own storage version, currently `4`, independent of wire protocol version `6`. A new database creates the three current tables (`rooms`, `room_sequences`, and `messages`), the sender-history index, and the version atomically. An existing database must contain exactly the current non-internal tables and index at the current storage version or Hub startup fails with `unsupported pre-release storage; start with an empty data directory`.
+The `messages.sqlite` schema has its own storage version, currently `5`, independent of wire protocol version `7`. A new database creates the three current tables (`rooms`, `room_sequences`, and `messages`), the sender-history index, and the version atomically. An existing database must contain exactly the current non-internal tables and index at the current storage version or Hub startup fails with `unsupported pre-release storage; start with an empty data directory`.
 
-The Hub never converts storage on startup. To keep version 3 history (wire protocol `5`) across the upgrade, stop the owning Hub, back up its data directory, and convert it explicitly before starting the upgraded Hub:
+The Hub never converts storage on startup. To upgrade from storage version 3 or 4, stop the owning Hub and back up its data directory. Run the migration before starting the upgraded Hub, and update clients to wire protocol `7` before reconnecting:
 
 ```bash
 bun run migrate:storage --data-dir ~/.omp/a2a
 ```
 
-The script resolves the data directory exactly like the Hub (`--data-dir`, then `OMP_A2A_HUB_DATA_DIR`, then `~/.omp/a2a`), refuses to run while a Hub owns that directory, is a no-op on current storage, and prints a JSON result with `outcome: "migrated" | "current" | "absent"`. In one transaction it renames `projects` to `rooms`, `project_sequences` to `room_sequences`, the namespace columns to `room`, `project_sequence` to `room_sequence`, and the sender-history index to `messages_room_sender`, and advances the storage version from 3 to 4. Every row and value is preserved, including Room metadata, sequences, attachments, approval receipts, and causal references. Other storage versions are rejected without conversion. After a migration commits, the CLI reopens through `HubStore` to validate the resulting schema; this check does not roll back a committed migration. A `current` result checks only the version, not the complete schema; Hub startup still applies the full schema guard.
+The script resolves the data directory exactly like the Hub (`--data-dir`, then `OMP_A2A_HUB_DATA_DIR`, then `~/.omp/a2a`) and refuses to run while a Hub owns that directory. It removes the retired message approval column, and for version 3 also converts the project-based schema to Rooms. Both paths preserve every Room, sequence, message, attachment, timestamp, and reply reference in one transaction. The CLI then reopens the database through `HubStore` to validate the migrated schema. It prints `outcome: "migrated" | "current" | "absent"`; `current` is a no-op, and unsupported versions are rejected.
 
 ## Verify
 
@@ -470,9 +463,8 @@ src/
   paths.ts                 # Hub storage and configuration paths
   types.ts                 # Room/config shapes and name validation
   claude-code/
-    bridge.ts              # MCP server: channel delivery, tools, approval dialogs
+    bridge.ts              # MCP server: channel delivery and tools
     attachments.ts         # file-path attachment snapshots + inbox copies
-    dialogs.ts             # localized approval dialog text
     main.ts                # stdio entry used by the plugin
   hub/
     server.ts              # HTTP control/history + WebSocket attachment
@@ -487,7 +479,7 @@ src/
     cli.ts                 # standalone Hub process
     types.ts               # metadata and encoded payload shapes
 scripts/
-  migrate-storage.ts       # explicit locked storage version 3 to 4 migration
+  migrate-storage.ts       # explicit locked storage migration from 3 or 4 to 5
   smoke.ts                 # persistent SQLite Room-store scenario
   smoke-hub.ts             # in-process HTTP/WebSocket Hub scenarios
   smoke-docker.ts          # public boundary scenario against a selected running Hub
