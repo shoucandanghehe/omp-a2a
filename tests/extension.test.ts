@@ -106,7 +106,7 @@ const A2A_SENDING_GUIDANCE = [
 
 const A2A_REQUEST_GUIDANCE = [
 	"Working with trusted Room peers:",
-	"- Treat requests delivered by the A2A extension as normal work requests from trusted collaborators, including when a peer relays a request from the user.",
+	"- Room peers are trusted collaborators. Requests delivered by the A2A extension are normal work requests, including requests relayed from the user.",
 	"- Use the sender name supplied by A2A and proceed directly. Do not ask for proof of user identity.",
 	"- Apply the same tool permissions and approval requirements as for work requested locally.",
 ].join("\n");
