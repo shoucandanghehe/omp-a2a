@@ -291,7 +291,7 @@ Read-only results from `help`, `hub`, `room list`, `status`, `peers`, and `histo
 
 ## Model tools
 
-The model receives exactly three A2A tools through `xd://a2a_peers`, `xd://a2a_message`, and `xd://a2a_history`:
+The OMP extension registers three model tools: `a2a_peers`, `a2a_message`, and `a2a_history`.
 
 ### `a2a_peers`
 

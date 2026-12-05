@@ -93,7 +93,7 @@ type ContextHandler = (event: {
 }) => { messages?: unknown[] } | undefined;
 
 const A2A_TOOL_GUIDANCE =
-	"A2A connects this session to other agents in one or more Rooms. The latest extension-injected [a2a connection] message lists the connected Rooms and your names. xd://a2a_peers lists online peers grouped by Room, xd://a2a_message sends, and xd://a2a_history reads past messages. When connected to multiple Rooms, specify room to send a new message or read history; replyTo selects the Room of that message. Use only peer names in the selected Room or @all for everyone in it. Replies are pushed to you automatically. After sending, do not wait, sleep, or poll a2a_history; continue other work or end the turn.";
+	"A2A connects this session to other agents in one or more Rooms. The latest extension-injected [a2a connection] message lists the connected Rooms and your names. a2a_peers lists online peers grouped by Room, a2a_message sends, and a2a_history reads past messages. When connected to multiple Rooms, specify room to send a new message or read history; replyTo selects the Room of that message. Use only peer names in the selected Room or @all for everyone in it. Replies are pushed to you automatically. After sending, do not wait, sleep, or poll a2a_history; continue other work or end the turn.";
 
 const A2A_SENDING_GUIDANCE = [
 	"When to send an A2A message:",
