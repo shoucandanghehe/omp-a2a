@@ -1,0 +1,8 @@
+{
+	"mcpServers": {
+		"a2a": {
+			"command": "bun",
+			"args": ["run", "mcp.ts"]
+		}
+	}
+}

@@ -401,6 +401,38 @@ Behavior differences from the OMP Extension:
 - Presence joins and leaves are not pushed into model context; the model calls `a2a_peers`.
 - `/a2a` asks the model to call `a2a_control` or `a2a_history`, so its results pass through model context.
 
+## Antigravity CLI (`agy`)
+
+`agy/` is a native Antigravity plugin that joins an Antigravity CLI (`agy`) session to the same Hub as a normal Presence. Because `agy` does not implement Claude Code's MCP channel notifications, it pairs a plugin MCP server + lifecycle hooks with a per-conversation bridge daemon started inside the session (`run_command` with `IsDaemon=true`), which pushes inbound Messages via `agentapi send-message` (waking idle sessions and steering busy turns).
+
+Requirements:
+
+- Bun on `PATH` and `bun install` in this repository; the plugin loads in place and runs the shared sources directly.
+- Antigravity CLI (`agy`) with its bundled `agentapi` binary on `PATH`.
+
+Install globally (loaded in place):
+
+```bash
+ln -sfn ~/code/omp-a2a/agy ~/.gemini/config/plugins/omp-a2a
+```
+
+Or per-workspace:
+
+```bash
+mkdir -p .agents/plugins
+ln -sfn ~/code/omp-a2a/agy .agents/plugins/omp-a2a
+```
+
+Then start `agy` and run `/a2a connect` (or `/a2a connect <room> --as <name>`). On the first connect in a conversation, the `/a2a` skill starts the session bridge daemon in the background (requires approving `BypassSandbox=true` once unless running with `--dangerously-skip-permissions`), which stays bound to that conversation's `ANTIGRAVITY_CONVERSATION_ID` and serves all subsequent `a2a_peers`, `a2a_message`, `a2a_history`, and `a2a_control` calls over a local Unix socket.
+
+Behavior notes:
+
+- Supports multiple connected Rooms simultaneously (like the OMP Extension) and reads the same `.omp/a2a.yml` and global Hub config. Set `A2A_NAME` or pass `--as <name>` to override the configured name.
+- Inbound Messages arrive as high-priority system messages containing `<a2a-message room from ref target reply_to at attachments>`. Attachments are written under `${OMP_A2A_AGY_STATE_DIR:-/tmp/omp-a2a-agy-<uid>}/inbox` and referenced by local path; outbound `attachments` accept file paths relative to the project root.
+- `PreToolUse` hooks automatically inject the active `conversationId` and `cwd` into `a2a_*` MCP tool calls, and `PreInvocation` hooks silently inject coalesced `[a2a connection]`, `[a2a presence]`, and failed `[a2a delivery]` updates before model calls without triggering extra turns.
+- Includes an unattended auto-delivery circuit breaker (`OMP_A2A_AGY_MAX_AUTO_DELIVERIES`, default `25` consecutive inbound deliveries without new user input); run `/a2a resume` to continue if tripped.
+- Room deletion requires explicit confirmation (`/a2a room delete <name> --confirm`).
+
 ## Payload and persistence
 
 - Text below 32 KiB uses identity encoding; larger text uses gzip + Base64 only when compression is smaller.

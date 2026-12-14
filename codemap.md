@@ -13,6 +13,7 @@ The wire protocol is private version `7`, requires matching Hub and client versi
 - `src/hub/server.ts`: Express HTTP control/history surface and the HTTP server lifecycle used by the WebSocket Hub.
 - `src/hub/realtime-server.ts`: WebSocket Presence, realtime routing, delivery outcomes, heartbeat, and shutdown.
 - `claude-code/`: Claude Code plugin loaded in place from `.claude-plugin/marketplace.json` or `--plugin-dir`; its MCP server `src/claude-code/main.ts` joins a Claude Code session as a Presence and delivers inbound Messages as Channel events.
+- `agy/`: Antigravity CLI (`agy`) native plugin loaded in place; pairs an MCP server (`src/agy/mcp-main.ts`), lifecycle hooks (`src/agy/hook-main.ts`), and a per-conversation realtime bridge daemon (`src/agy/daemon-main.ts`) that pushes inbound Messages via `agentapi send-message`.
 - `src/operations.ts`: `A2aRuntime`, the extension-facing module over HTTP and WebSocket clients.
 - `scripts/smoke.ts`: persistent SQLite Room-store smoke.
 - `scripts/smoke-hub.ts`: in-process HTTP/WebSocket/persistence smoke.
@@ -136,6 +137,8 @@ The sender Extension snapshots attachment bytes before sending and fences the fi
 | `src/` | OMP adapter, runtime, configuration, Room domain names, and Hub storage paths. | [`src/codemap.md`](src/codemap.md) |
 | `src/claude-code/` | Claude Code MCP adapter over `A2aRuntime`: Channel delivery, four tools, and file-path attachments. | This table |
 | `claude-code/` | Claude Code plugin manifest, `/a2a` command, and entry shim. | This table |
+| `src/agy/` | Antigravity CLI adapter over `RoomConnections`: per-conversation Unix-socket daemon (`agentapi` delivery + circuit breaker), MCP proxy, and lifecycle hooks (`PreToolUse` context injection + `PreInvocation` silent state drain). | This table |
+| `agy/` | Antigravity CLI native plugin manifest, MCP/hook configs, `/a2a` skill, collaboration rules, and entry shims. | This table |
 | `src/hub/` | HTTP/WebSocket protocol, Presence, routing, canonical SQLite persistence, payloads, locking, and process lifecycle. | [`src/hub/codemap.md`](src/hub/codemap.md) |
 | `scripts/` | Explicit storage migration and executable SQLite-store, Hub, and Docker smoke scenarios. | [`scripts/codemap.md`](scripts/codemap.md) |
 | `tests/` | Bun behavior tests for configuration, payload codecs and structural validation, local attachment materialization, message history, storage migration, realtime routing, control routes, runtime, and extension registration/completion. | Tests are excluded from generated map state. |

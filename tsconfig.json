@@ -19,6 +19,7 @@
 		"src/**/*.ts",
 		"scripts/**/*.ts",
 		"tests/**/*.ts",
-		"claude-code/**/*.ts"
+		"claude-code/**/*.ts",
+		"agy/**/*.ts"
 	]
 }

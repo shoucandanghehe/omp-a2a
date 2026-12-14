@@ -1,0 +1,30 @@
+{
+	"omp-a2a": {
+		"SessionStart": [
+			{
+				"type": "command",
+				"command": "bun run hook.ts",
+				"timeout": 5
+			}
+		],
+		"PreToolUse": [
+			{
+				"matcher": "call_mcp_tool",
+				"hooks": [
+					{
+						"type": "command",
+						"command": "bun run hook.ts",
+						"timeout": 5
+					}
+				]
+			}
+		],
+		"PreInvocation": [
+			{
+				"type": "command",
+				"command": "bun run hook.ts",
+				"timeout": 5
+			}
+		]
+	}
+}

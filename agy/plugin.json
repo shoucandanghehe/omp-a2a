@@ -1,0 +1,8 @@
+{
+	"name": "omp-a2a",
+	"version": "0.1.0",
+	"description": "Realtime chat between this Antigravity CLI session and other omp-a2a Agents through a shared Hub",
+	"author": {
+		"name": "shoucandanghehe"
+	}
+}

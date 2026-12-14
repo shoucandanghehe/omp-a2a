@@ -350,6 +350,38 @@ claude --dangerously-load-development-channels plugin:omp-a2a@omp-a2a
 - Presence 的加入和离开不会推入模型上下文；由模型调用 `a2a_peers` 查看。
 - `/a2a` 让模型调用 `a2a_control` 或 `a2a_history`，因此其结果会经过模型上下文。
 
+## Antigravity CLI（`agy`）
+
+`agy/` 是原生 Antigravity 插件，可将 Antigravity CLI（`agy`）会话作为普通 Presence 接入同一个 Hub。由于 `agy` 不支持 Claude Code 的 MCP channel 通知，插件将 MCP Server、生命周期 Hooks 与会话内的后台守护进程（通过 `run_command` 以 `IsDaemon=true` 启动）组合在一起：守护进程持有与 Hub 的 WebSocket 长连接，并在收到入站 Message 时调用 `agy` 自带的 `agentapi send-message` 实时唤醒空闲会话或插入忙碌中的 turn。
+
+环境要求：
+
+- `PATH` 上有 Bun，且在仓库根目录执行过 `bun install`；插件原地加载并直接运行共享源码。
+- 已安装 Antigravity CLI（`agy`），其自带的 `agentapi` 在 `PATH` 上可用。
+
+全局安装（原地软链加载）：
+
+```bash
+ln -sfn ~/code/omp-a2a/agy ~/.gemini/config/plugins/omp-a2a
+```
+
+或按工作区安装：
+
+```bash
+mkdir -p .agents/plugins
+ln -sfn ~/code/omp-a2a/agy .agents/plugins/omp-a2a
+```
+
+启动 `agy` 后运行 `/a2a connect`（或 `/a2a connect <room> --as <name>`）。每个会话首次连接时，`/a2a` 技能会在后台启动绑定当前 `ANTIGRAVITY_CONVERSATION_ID` 的桥接守护进程（首次需放行 `BypassSandbox=true`，或使用 `--dangerously-skip-permissions`）；启动后，后续的 `a2a_peers`、`a2a_message`、`a2a_history` 和 `a2a_control` 均通过本地 Unix Socket 直接与守护进程通信。
+
+行为说明：
+
+- 支持同时连接多个 Room（与 OMP 扩展一致），读取相同的 `.omp/a2a.yml` 和全局 Hub 配置；可用 `A2A_NAME` 或 `--as <name>` 覆盖默认名称。
+- 入站 Message 作为高优先级系统消息到达，正文包裹在 `<a2a-message room from ref target reply_to at attachments>` 中；附件落盘在 `${OMP_A2A_AGY_STATE_DIR:-/tmp/omp-a2a-agy-<uid>}/inbox` 并以本地路径引用；出站 `attachments` 接受相对项目根目录或绝对文件路径。
+- `PreToolUse` Hook 自动向 `a2a_*` MCP 工具注入当前 `conversationId` 与 `cwd`；`PreInvocation` Hook 在模型调用前静默注入合并后的 `[a2a connection]`、`[a2a presence]` 与失败的 `[a2a delivery]` 更新，不额外触发 turn。
+- 内置无人值守防循环熔断（`OMP_A2A_AGY_MAX_AUTO_DELIVERIES`，默认连续 25 条无人工输入的自动投递后暂停），触发后可运行 `/a2a resume` 恢复。
+- 删除 Room 需要显式确认（`/a2a room delete <name> --confirm`）。
+
 ## 载荷与持久化
 
 - 小于 32 KiB 的文本采用原样编码；更大的文本仅在压缩后更小时使用 gzip + Base64。
