@@ -33,7 +33,8 @@ import {
 } from "./paths";
 
 const DEFAULT_DELIVERY_TIMEOUT_MS = 1_800;
-const DEFAULT_MAX_CONSECUTIVE_AUTO_DELIVERIES = 25;
+const DEFAULT_MAX_CONSECUTIVE_AUTO_DELIVERIES = 30;
+const DELIVERY_WINDOW_MINUTES = 5;
 
 export const AGY_CONTROL_HELP = [
 	"/a2a status                              Hub and Room connection status",
@@ -268,7 +269,7 @@ export class AgyA2aDaemon {
 	#server: ReturnType<typeof Bun.serve> | null = null;
 	#closed = false;
 	#maxConsecutiveAutoDeliveries: number;
-	#consecutiveAutoDeliveries = 0;
+	#deliveryTimes: number[] = [];
 	#paused = false;
 	#lastUserInput: string | undefined;
 
@@ -457,7 +458,7 @@ export class AgyA2aDaemon {
 			request.lastUserInput !== this.#lastUserInput
 		) {
 			this.#lastUserInput = request.lastUserInput;
-			this.#consecutiveAutoDeliveries = 0;
+			this.#deliveryTimes.length = 0;
 		}
 
 		const messages: string[] = [];
@@ -542,7 +543,7 @@ export class AgyA2aDaemon {
 			throw new Error(`invalid Agent name: ${name}`);
 		}
 		this.#paused = false;
-		this.#consecutiveAutoDeliveries = 0;
+		this.#deliveryTimes.length = 0;
 		const failure = await this.#connections.connect(room, name, hubUrl);
 		if (failure) {
 			const hint = failure.error.message.includes("name_in_use")
@@ -564,24 +565,25 @@ export class AgyA2aDaemon {
 				"A2A auto-delivery is paused by circuit breaker; user must run /a2a resume",
 			);
 		}
-		if (
-			this.#maxConsecutiveAutoDeliveries > 0 &&
-			this.#consecutiveAutoDeliveries >= this.#maxConsecutiveAutoDeliveries
-		) {
+		const cutoff = Date.now() - DELIVERY_WINDOW_MINUTES * 60_000;
+		while (this.#deliveryTimes.length && this.#deliveryTimes[0] <= cutoff) {
+			this.#deliveryTimes.shift();
+		}
+		const limit = this.#maxConsecutiveAutoDeliveries;
+		if (limit > 0 && this.#deliveryTimes.length >= limit) {
 			this.#paused = true;
+			const reason = `Auto-delivery paused after ${limit} inbound messages in ${DELIVERY_WINDOW_MINUTES} minutes`;
 			try {
 				await this.#deliver({
 					conversationId: this.conversationId,
 					title: "A2A Auto-Delivery Paused",
-					content: `[omp-a2a] Auto-delivery paused after ${this.#maxConsecutiveAutoDeliveries} consecutive inbound messages without user input. Review the conversation and run /a2a resume to continue.`,
+					content: `[omp-a2a] ${reason}. Review the conversation and run /a2a resume to continue.`,
 					signal: AbortSignal.timeout(1_500),
 				});
 			} catch {
 				// Best-effort pause notice.
 			}
-			throw new Error(
-				`A2A auto-delivery paused after ${this.#maxConsecutiveAutoDeliveries} consecutive inbound messages`,
-			);
+			throw new Error(`A2A ${reason}`);
 		}
 
 		const attachments = await materializeFileAttachments(
@@ -599,7 +601,7 @@ export class AgyA2aDaemon {
 			content: payload.content,
 			signal,
 		});
-		this.#consecutiveAutoDeliveries++;
+		if (limit > 0) this.#deliveryTimes.push(Date.now());
 	}
 
 	#resolveRoomRuntime(
@@ -813,7 +815,7 @@ export class AgyA2aDaemon {
 
 			case "resume":
 				this.#paused = false;
-				this.#consecutiveAutoDeliveries = 0;
+				this.#deliveryTimes.length = 0;
 				return { text: "A2A inbound auto-delivery resumed." };
 
 			case "connect": {

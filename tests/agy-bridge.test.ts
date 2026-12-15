@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -23,6 +23,7 @@ import { A2aRuntime, type MessageView } from "../src/operations";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
+	setSystemTime();
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -389,22 +390,31 @@ test("multi-room connect, routing, save, disconnect, and PreInvocation context d
 	expect(textOf(discOps)).toContain("Disconnected from ops");
 });
 
-test("circuit breaker pauses after consecutive auto-deliveries and resumes via /a2a resume or new human prompt", async () => {
+test("circuit breaker counts a rolling five minutes and resumes via /a2a resume", async () => {
 	const env = await setup({ maxConsecutiveAutoDeliveries: 2 });
 	await env.callTool("a2a_control", { command: "connect" });
 
+	const start = Date.now();
+	setSystemTime(start);
 	await env.peer.message({ target: ["agy-agent"], text: "msg 1" });
 	await env.delivered.next();
 	expect((await env.peerDeliveries.next()).status).toBe("delivered");
 
+	setSystemTime(start + 240_000);
 	await env.peer.message({ target: ["agy-agent"], text: "msg 2" });
 	await env.delivered.next();
 	expect((await env.peerDeliveries.next()).status).toBe("delivered");
 
-	// 3rd consecutive message trips circuit breaker
+	// Only the first delivery expires at the five-minute boundary.
+	setSystemTime(start + 300_000);
 	await env.peer.message({ target: ["agy-agent"], text: "msg 3" });
+	expect((await env.delivered.next()).content).toContain("msg 3");
+	expect((await env.peerDeliveries.next()).status).toBe("delivered");
+
+	await env.peer.message({ target: ["agy-agent"], text: "over limit" });
 	const pauseNotice = await env.delivered.next();
 	expect(pauseNotice.title).toContain("Paused");
+	expect(pauseNotice.content).toContain("5 minutes");
 	const failedAck = await env.peerDeliveries.next();
 	expect(failedAck.status).toBe("failed");
 

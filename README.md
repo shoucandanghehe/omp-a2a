@@ -430,7 +430,7 @@ Behavior notes:
 - Supports multiple connected Rooms simultaneously (like the OMP Extension) and reads the same `.omp/a2a.yml` and global Hub config. Set `A2A_NAME` or pass `--as <name>` to override the configured name.
 - Inbound Messages arrive as high-priority system messages containing `<a2a-message room from ref target reply_to at attachments>`. Attachments are written under `${OMP_A2A_AGY_STATE_DIR:-/tmp/omp-a2a-agy-<uid>}/inbox` and referenced by local path; outbound `attachments` accept file paths relative to the project root.
 - `PreToolUse` hooks automatically inject the active `conversationId` and `cwd` into `a2a_*` MCP tool calls, and `PreInvocation` hooks silently inject coalesced `[a2a connection]`, `[a2a presence]`, and failed `[a2a delivery]` updates before model calls without triggering extra turns.
-- Includes an unattended auto-delivery circuit breaker (`OMP_A2A_AGY_MAX_AUTO_DELIVERIES`, default `25` consecutive inbound deliveries without new user input); run `/a2a resume` to continue if tripped.
+- By default, each agy conversation allows 30 successful auto-deliveries in a rolling 5-minute window across all Rooms. The next message within that window pauses delivery until `/a2a resume`. New user input resets the count. Set `OMP_A2A_AGY_MAX_AUTO_DELIVERIES` to change the limit or `0` to disable it.
 - Room deletion requires explicit confirmation (`/a2a room delete <name> --confirm`).
 
 ## Payload and persistence

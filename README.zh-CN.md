@@ -379,7 +379,7 @@ ln -sfn ~/code/omp-a2a/agy .agents/plugins/omp-a2a
 - 支持同时连接多个 Room（与 OMP 扩展一致），读取相同的 `.omp/a2a.yml` 和全局 Hub 配置；可用 `A2A_NAME` 或 `--as <name>` 覆盖默认名称。
 - 入站 Message 作为高优先级系统消息到达，正文包裹在 `<a2a-message room from ref target reply_to at attachments>` 中；附件落盘在 `${OMP_A2A_AGY_STATE_DIR:-/tmp/omp-a2a-agy-<uid>}/inbox` 并以本地路径引用；出站 `attachments` 接受相对项目根目录或绝对文件路径。
 - `PreToolUse` Hook 自动向 `a2a_*` MCP 工具注入当前 `conversationId` 与 `cwd`；`PreInvocation` Hook 在模型调用前静默注入合并后的 `[a2a connection]`、`[a2a presence]` 与失败的 `[a2a delivery]` 更新，不额外触发 turn。
-- 内置无人值守防循环熔断（`OMP_A2A_AGY_MAX_AUTO_DELIVERIES`，默认连续 25 条无人工输入的自动投递后暂停），触发后可运行 `/a2a resume` 恢复。
+- 每个 agy 会话合并统计所有 Room 最近 5 分钟内成功自动投递的消息，默认允许 30 条。窗口内第 31 条触发暂停，运行 `/a2a resume` 恢复。新的人工输入会清零计数。可通过 `OMP_A2A_AGY_MAX_AUTO_DELIVERIES` 调整上限，设为 `0` 关闭保护。
 - 删除 Room 需要显式确认（`/a2a room delete <name> --confirm`）。
 
 ## 载荷与持久化
