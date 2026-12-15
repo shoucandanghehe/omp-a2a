@@ -403,12 +403,12 @@ Behavior differences from the OMP Extension:
 
 ## Antigravity CLI (`agy`)
 
-`agy/` is a native Antigravity plugin that joins an Antigravity CLI (`agy`) session to the same Hub as a normal Presence. Because `agy` does not implement Claude Code's MCP channel notifications, it pairs a plugin MCP server + lifecycle hooks with a per-conversation bridge daemon started inside the session (`run_command` with `IsDaemon=true`), which pushes inbound Messages via `agentapi send-message` (waking idle sessions and steering busy turns).
+`agy/` is a native Antigravity plugin that joins an Antigravity CLI (`agy`) session to the same Hub as a normal Presence. Because `agy` does not implement Claude Code's MCP channel notifications, it pairs a plugin MCP server + lifecycle hooks with a per-conversation bridge daemon started inside the session (`run_command` with `IsDaemon=true`), which pushes inbound Messages via `agy agentapi send-message` (waking idle sessions and steering busy turns).
 
 Requirements:
 
 - Bun on `PATH` and `bun install` in this repository; the plugin loads in place and runs the shared sources directly.
-- Antigravity CLI (`agy`) with its bundled `agentapi` binary on `PATH`.
+- Antigravity CLI (`agy`) on `PATH` with support for `agy agentapi send-message`.
 
 Install globally (loaded in place):
 

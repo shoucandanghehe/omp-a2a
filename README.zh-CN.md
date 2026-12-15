@@ -352,12 +352,12 @@ claude --dangerously-load-development-channels plugin:omp-a2a@omp-a2a
 
 ## Antigravity CLI（`agy`）
 
-`agy/` 是原生 Antigravity 插件，可将 Antigravity CLI（`agy`）会话作为普通 Presence 接入同一个 Hub。由于 `agy` 不支持 Claude Code 的 MCP channel 通知，插件将 MCP Server、生命周期 Hooks 与会话内的后台守护进程（通过 `run_command` 以 `IsDaemon=true` 启动）组合在一起：守护进程持有与 Hub 的 WebSocket 长连接，并在收到入站 Message 时调用 `agy` 自带的 `agentapi send-message` 实时唤醒空闲会话或插入忙碌中的 turn。
+`agy/` 是原生 Antigravity 插件，可将 Antigravity CLI（`agy`）会话作为普通 Presence 接入同一个 Hub。由于 `agy` 不支持 Claude Code 的 MCP channel 通知，插件将 MCP Server、生命周期 Hooks 与会话内的后台守护进程（通过 `run_command` 以 `IsDaemon=true` 启动）组合在一起：守护进程持有与 Hub 的 WebSocket 长连接，并在收到入站 Message 时调用 `agy agentapi send-message` 实时唤醒空闲会话或插入忙碌中的 turn。
 
 环境要求：
 
 - `PATH` 上有 Bun，且在仓库根目录执行过 `bun install`；插件原地加载并直接运行共享源码。
-- 已安装 Antigravity CLI（`agy`），其自带的 `agentapi` 在 `PATH` 上可用。
+- `PATH` 中可找到支持 `agy agentapi send-message` 的 Antigravity CLI（`agy`）。
 
 全局安装（原地软链加载）：
 

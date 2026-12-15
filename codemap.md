@@ -13,7 +13,7 @@ The wire protocol is private version `7`, requires matching Hub and client versi
 - `src/hub/server.ts`: Express HTTP control/history surface and the HTTP server lifecycle used by the WebSocket Hub.
 - `src/hub/realtime-server.ts`: WebSocket Presence, realtime routing, delivery outcomes, heartbeat, and shutdown.
 - `claude-code/`: Claude Code plugin loaded in place from `.claude-plugin/marketplace.json` or `--plugin-dir`; its MCP server `src/claude-code/main.ts` joins a Claude Code session as a Presence and delivers inbound Messages as Channel events.
-- `agy/`: Antigravity CLI (`agy`) native plugin loaded in place; pairs an MCP server (`src/agy/mcp-main.ts`), lifecycle hooks (`src/agy/hook-main.ts`), and a per-conversation realtime bridge daemon (`src/agy/daemon-main.ts`) that pushes inbound Messages via `agentapi send-message`.
+- `agy/`: Antigravity CLI (`agy`) native plugin loaded in place; pairs an MCP server (`src/agy/mcp-main.ts`), lifecycle hooks (`src/agy/hook-main.ts`), and a per-conversation realtime bridge daemon (`src/agy/daemon-main.ts`) that pushes inbound Messages via `agy agentapi send-message`.
 - `src/operations.ts`: `A2aRuntime`, the extension-facing module over HTTP and WebSocket clients.
 - `scripts/smoke.ts`: persistent SQLite Room-store smoke.
 - `scripts/smoke-hub.ts`: in-process HTTP/WebSocket/persistence smoke.

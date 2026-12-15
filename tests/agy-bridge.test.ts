@@ -10,7 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { AgyA2aDaemon, type DeliverToConversation } from "../src/agy/daemon";
+import {
+	AgyA2aDaemon,
+	createAgentApiDeliverer,
+	type DeliverToConversation,
+} from "../src/agy/daemon";
 import { handleAgyHook } from "../src/agy/hook";
 import { AgyMcpBridge } from "../src/agy/mcp";
 import { HubClient } from "../src/hub/client";
@@ -412,6 +416,39 @@ test("circuit breaker pauses after consecutive auto-deliveries and resumes via /
 	const msg4 = await env.delivered.next();
 	expect(msg4.content).toContain("msg 4");
 	expect((await env.peerDeliveries.next()).status).toBe("delivered");
+});
+
+test("delivery uses agy directly when the generated agentapi launcher is stale", async () => {
+	const bin = tempDir("agy-bin-");
+	writeFileSync(
+		join(bin, "agentapi"),
+		'#!/bin/sh\nexec agy.old agentapi "$@"\n',
+		{
+			mode: 0o700,
+		},
+	);
+	writeFileSync(
+		join(bin, "agy"),
+		`#!/bin/sh
+printf '%s\\0' "$@" > "$PATH/args"
+`,
+		{ mode: 0o700 },
+	);
+	const deliver = createAgentApiDeliverer({ env: { PATH: bin } });
+	await deliver({
+		conversationId: "conversation",
+		title: "A2A title",
+		content: "first line\nsecond line",
+		signal: new AbortController().signal,
+	});
+	expect(readFileSync(join(bin, "args"), "utf8").split("\0")).toEqual([
+		"agentapi",
+		"send-message",
+		"--title=A2A title",
+		"conversation",
+		"first line\nsecond line",
+		"",
+	]);
 });
 
 test("delivery failure propagates delivery_failed ACK to sender", async () => {

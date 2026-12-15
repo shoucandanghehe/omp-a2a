@@ -205,7 +205,14 @@ export function createAgentApiDeliverer(
 	return async ({ conversationId, title, content, signal }) => {
 		signal.throwIfAborted();
 		const proc = Bun.spawn(
-			["agentapi", "send-message", `--title=${title}`, conversationId, content],
+			[
+				"agy",
+				"agentapi",
+				"send-message",
+				`--title=${title}`,
+				conversationId,
+				content,
+			],
 			{
 				stdout: "pipe",
 				stderr: "pipe",
@@ -231,11 +238,13 @@ export function createAgentApiDeliverer(
 				throw new Error("A2A delivery cancelled");
 			}
 			if (timedOut) {
-				throw new Error(`agentapi send-message timed out after ${timeoutMs}ms`);
+				throw new Error(
+					`agy agentapi send-message timed out after ${timeoutMs}ms`,
+				);
 			}
 			if (exitCode !== 0) {
 				const detail = stderr.trim() || stdout.trim() || `exit ${exitCode}`;
-				throw new Error(`agentapi send-message failed: ${detail}`);
+				throw new Error(`agy agentapi send-message failed: ${detail}`);
 			}
 		} finally {
 			clearTimeout(timer);
