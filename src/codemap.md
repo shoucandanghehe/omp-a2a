@@ -33,11 +33,11 @@ On `session_start` and `session_switch`, the extension:
 
 1. replaces and aborts the prior Session lifecycle controller, then clears the active context, cached Hub selection, and every Room's reconnect intent;
 2. cancels and awaits all published connections and pending handshakes;
-3. activates the new context and loads its strict repository-local configuration only if that lifecycle is still current;
+3. activates the new context, restores the last `a2a-hub` custom entry (URL or `null` for reset), and loads strict repository-local configuration only if that lifecycle is still current;
 4. reports invalid or missing Hub configuration and preserves that error so Hub and Room operations cannot use a prior client;
-5. joins each configured Room on the resolved Hub if `autoConnect !== false`.
+5. joins configured Rooms if `autoConnect !== false` and the selected Hub matches their project or global startup Hub.
 
-Hub commands and queries reload the Session configuration. A valid local `hubUrl` wins over the global config, and Room administration uses the pinned Hub while Rooms are tracked. An invalid reload cancels all reconnects and closes the connections before reporting its path-qualified error. `disconnect` and `help` do not require a valid configuration; `save` validates the local file before replacing it.
+Hub commands and queries reload the Session configuration. The Session override takes precedence over the project `hubUrl`, then the global config. `/a2a hub <url>` and `/a2a hub reset` persist only in the OMP Session and disconnect all tracked Rooms when switching Hubs. File edits keep the existing Hub pinned while Rooms are tracked. An invalid project reload cancels all reconnects and closes the connections before reporting its path-qualified error. `disconnect` and `help` do not require a valid configuration; `save` validates the local file before replacing it.
 
 On `session_shutdown`, the extension aborts Session work and disconnects every Room. A Room disconnect only cancels its own history, sends, and inbound work. A rejoin waits for that Room's prior teardown. Unexpected close reconnects only the affected Room using its accepting Hub client. A `name_in_use` failure ends the attempt; on a failed rename the previous name remains the reconnect target if its connection is still published.
 
@@ -56,7 +56,7 @@ On `session_shutdown`, the extension aborts Session work and disconnects every R
 
 Bare `/a2a` mounts the Room workbench. Tern keeps search as a native field in the overview, uses Room list click/activation and context-menu actions for selection, joining and deletion, and exposes create-and-join only for a valid unmatched search. It holds Room selection and search across navigation, including Project Settings below the Room list and its Startup Rooms and individual Room editor pages in the same detail pane. The extension owns Hub calls, the connection lifecycle, and configuration writes. Project settings stage changes until Save, while the per-Room startup action updates one entry directly. The current Hub remains pinned until the last tracked Room is left. The Room view lists online members vertically and fetches history when opened, without requiring a Presence; attachments are materialized on demand.
 
-- `hub`
+- `hub [<url> | reset]`
 - `room create <name>`
 - `room` (alias for `room list`)
 - `room list`

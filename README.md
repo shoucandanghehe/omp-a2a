@@ -99,7 +99,7 @@ omp-a2a is for a fully trusted private network of matching Hub and Extension ver
 - **Custom protocol:** this repository implements a private realtime protocol, not the standard A2A protocol. Do not assume interoperability with standard A2A clients or servers.
 - **OMP runtime:** the extension requires OMP `19.2.1` or later and uses its shared Tern and terminal rendering API. Attachments use OMP's session-scoped `local://` router.
 - **Tern native UI:** when OMP's TSP backend is active, inbound messages and tool views use native cards, member tables, and Markdown message sections. Message cards show sender/target names, message references, replies, and attachments. OMP owns terminal negotiation and input; ordinary terminals use the same compact inbound presentation through ANSI rendering.
-- **Hub changes while connected:** an established WebSocket, connected status, and history remain bound to the Hub that accepted the Presence. Room administration intentionally uses the currently configured Hub. Disconnect and reconnect to move realtime messaging and connected history to a new `hubUrl`.
+- **Hub changes while connected:** editing project or global settings keeps the current Hub pinned until the last Room disconnects. Explicitly switching Hubs with `/a2a hub` leaves all Rooms immediately.
 - **Hub HTTP bounds:** metadata, Room administration, and history requests have a 15-second deadline by default. Caller cancellation also covers response-body reading, and failed requests are never retried automatically.
 
 These are current implementation boundaries, not delivery guarantees. The most important deployment boundary remains the trusted-network requirement above.
@@ -184,10 +184,20 @@ The default data directory is `~/.omp/a2a`. Room metadata and message history sh
 
 Hub URL precedence:
 
-1. Per-repository `.omp/a2a.yml` / `.yaml` / `.json` → `hubUrl`
-2. Global `~/.omp/a2a/config.yml` / `.yaml` / `.json`
+1. Current OMP session: `/a2a hub <url>`
+2. Per-repository `.omp/a2a.yml` / `.yaml` / `.json` → `hubUrl`
+3. Global `~/.omp/a2a/config.yml` / `.yaml` / `.json`
 
-If neither level defines `hubUrl`, client operations fail explicitly. The resolved URL is authoritative for HTTP and WebSocket connections. `/v1/meta` validates protocol compatibility but does not replace the configured route.
+`/a2a hub` shows the active URL, protocol version and configuration source.
+Use `/a2a hub http://192.168.1.10:4173` to select a Hub for this session.
+OMP remembers the selection on resume. `/a2a hub reset` restores the project
+or global default. Both commands save the change in the session only.
+
+Switching to a different Hub leaves all Rooms and cancels reconnects.
+Join Rooms on the new Hub with `/a2a connect`. On resume, OMP auto-connects
+project startup Rooms only when their Hub matches the session's Hub.
+
+HTTP and WebSocket connections use the selected URL. `/v1/meta` validates protocol compatibility.
 
 `GET /v1/meta` returns exactly `{ "protocolVersion": 7 }`. `GET /healthz` returns exactly `{ "ok": true, "service": "omp-a2a-hub" }`; neither response advertises a client route or process/storage details. In-process callers use the server handle's `listenUrl`, which preserves an explicit bind host and maps wildcard IPv4/IPv6 binds to loopback.
 
@@ -256,6 +266,8 @@ Humans manage Rooms, their own connection, and read-only views:
 
 ```text
 /a2a hub
+/a2a hub http://192.168.1.10:4173
+/a2a hub reset
 
 /a2a room create billing
 /a2a room list

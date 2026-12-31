@@ -18,6 +18,7 @@ import type {
 	BeforeAgentStartEventResult,
 } from "@oh-my-pi/pi-coding-agent";
 import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls/router";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type WebSocket from "ws";
 import { WebSocketServer } from "ws";
 import a2aExtension from "../src/extension";
@@ -306,6 +307,114 @@ test("human commands and model tools expose separate A2A surfaces", async () => 
 	expect(complete("history --limit ")).toBeNull();
 });
 
+test("Hub overrides follow the saved OMP session and keep project Rooms on their own Hub", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "omp-a2a-session-hub-"));
+	const project = await startHubServer({
+		host: "127.0.0.1",
+		port: 0,
+		dataDir: join(cwd, "project"),
+	});
+	const other = await startHubServer({
+		host: "127.0.0.1",
+		port: 0,
+		dataDir: join(cwd, "other"),
+	});
+	const configFile = join(cwd, ".omp", "a2a.yml");
+	const defaults = `hubUrl: ${project.listenUrl}\nroom: billing\nname: api\n`;
+	const sessions = join(cwd, "sessions");
+	const context = {
+		cwd,
+		sessionManager: SessionManager.create(cwd, sessions),
+		isIdle: () => true,
+		ui: { notify() {} },
+	};
+	type Activate = (event: unknown, ctx: typeof context) => Promise<void>;
+	let start: Activate | undefined;
+	let switchSession: Activate | undefined;
+	let shutdown: (() => Promise<void>) | undefined;
+	let run: ((args: string, ctx: typeof context) => Promise<void>) | undefined;
+	let complete: ((prefix: string) => Promise<CompletionItem[]>) | undefined;
+	let output = "";
+	try {
+		mkdirSync(join(cwd, ".omp"));
+		writeFileSync(configFile, defaults);
+		await new HubClient(project.listenUrl).createRoom({ name: "billing" });
+		await new HubClient(other.listenUrl).createRoom({ name: "review" });
+		a2aExtension({
+			arktype: type,
+			registerMessageRenderer() {},
+			setLabel() {},
+			on(event: string, handler: unknown) {
+				if (event === "session_start") start = handler as Activate;
+				if (event === "session_switch") switchSession = handler as Activate;
+				if (event === "session_shutdown") shutdown = handler as typeof shutdown;
+			},
+			appendEntry(customType: string, data: unknown) {
+				context.sessionManager.appendCustomEntry(customType, data);
+			},
+			sendMessage(message: { content: string }) {
+				output = message.content;
+			},
+			registerCommand(
+				_name: string,
+				command: {
+					handler: typeof run;
+					getArgumentCompletions: typeof complete;
+				},
+			) {
+				run = command.handler;
+				complete = command.getArgumentCompletions;
+			},
+			registerTool() {},
+		} as never);
+		const file = context.sessionManager.getSessionFile();
+		if (!file || !start || !switchSession || !shutdown || !run || !complete)
+			throw new Error("missing OMP session or A2A hooks");
+
+		await start({}, context);
+		await run("status", context);
+		expect(output).toContain("Room: billing");
+		await run(`hub ${other.listenUrl}/`, context);
+		await run("status", context);
+		expect(output).toBe(`Connection: disconnected\nHub: ${other.listenUrl}`);
+		expect((await complete("connect ")).map(({ label }) => label)).toEqual([
+			"review",
+		]);
+		await run("connect review --as api", context);
+		await run("status", context);
+		expect(output).toContain("Room: review\nName: api\nConnection: connected");
+		await context.sessionManager.close();
+		context.sessionManager = SessionManager.inMemory(cwd);
+		await switchSession({}, context);
+		await run("status", context);
+		expect(output).toContain("Room: billing\nName: api\nConnection: connected");
+
+		context.sessionManager = await SessionManager.open(file, sessions);
+		await switchSession({}, context);
+		await run("status", context);
+		expect(output).toBe(`Connection: disconnected\nHub: ${other.listenUrl}`);
+		await run("hub", context);
+		expect(output).toContain(
+			`Hub ${other.listenUrl} protocol=${A2A_PROTOCOL_VERSION} source=session`,
+		);
+		await run("hub reset", context);
+		await run("room", context);
+		expect(output).toBe("billing");
+		await shutdown();
+		await context.sessionManager.close();
+		context.sessionManager = await SessionManager.open(file, sessions);
+		await start({}, context);
+		await run("status", context);
+		expect(output).toContain("Room: billing\nName: api\nConnection: connected");
+		expect(readFileSync(configFile, "utf8")).toBe(defaults);
+	} finally {
+		await shutdown?.();
+		await context.sessionManager.close();
+		await Promise.all([project.stop(), other.stop()]);
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
 test("save pins the connected Hub and enables auto-connect in the selected project config", async () => {
 	const dataDir = mkdtempSync(join(tmpdir(), "omp-a2a-extension-save-"));
 	const hub = await startHubServer({ host: "127.0.0.1", port: 0, dataDir });
@@ -375,6 +484,7 @@ test("multiple Rooms offer scoped completions, route messages independently and 
 	const tools = new Map<string, RegisteredTool>();
 	const context = {
 		cwd,
+		sessionManager: SessionManager.inMemory(cwd),
 		isIdle: () => true,
 		ui: {
 			notify: (message: string) => notifications.push(message),
@@ -664,7 +774,7 @@ test("model tools stay push-driven and forward history cancellation", async () =
 		expect(commandOutputs.at(-1)).toEqual({
 			message: {
 				customType: "/a2a hub",
-				content: `Hub ${hub.listenUrl} protocol=${A2A_PROTOCOL_VERSION}`,
+				content: `Hub ${hub.listenUrl} protocol=${A2A_PROTOCOL_VERSION} source=project`,
 				display: true,
 			},
 			options: { triggerTurn: false },
@@ -1767,7 +1877,10 @@ test("session switch cancels an in-flight inbound injection", async () => {
 		cwd: switchedCwd,
 		ui: { notify() {} },
 		isIdle: () => true,
-		sessionManager: { getSessionId: () => "switched-session" },
+		sessionManager: {
+			getSessionId: () => "switched-session",
+			getEntries: () => [],
+		},
 		localProtocolOptions: {
 			getArtifactsDir: () => switchedArtifacts,
 			getSessionId: () => "switched-session",
@@ -2135,12 +2248,18 @@ test("session switch invalidates obsolete reconnect work before awaiting teardow
 		cwd: firstCwd,
 		ui: { notify() {} },
 		isIdle: () => true,
-		sessionManager: { getSessionId: () => "first-session" },
+		sessionManager: {
+			getSessionId: () => "first-session",
+			getEntries: () => [],
+		},
 	};
 	const nextContext = {
 		...firstContext,
 		cwd: nextCwd,
-		sessionManager: { getSessionId: () => "next-session" },
+		sessionManager: {
+			getSessionId: () => "next-session",
+			getEntries: () => [],
+		},
 	};
 	let obsoleteConnect: Promise<void> | undefined;
 	let switchPromise: Promise<void> | undefined;
@@ -2397,6 +2516,7 @@ test("invalid Session config blocks fallback Hub access until a successful reloa
 	const commandOutputs: string[] = [];
 	const validContext = {
 		cwd: validCwd,
+		sessionManager: SessionManager.inMemory(validCwd),
 		ui: {
 			notify(message: string) {
 				notifications.push(message);
@@ -2406,6 +2526,7 @@ test("invalid Session config blocks fallback Hub access until a successful reloa
 	};
 	const invalidContext = {
 		cwd: invalidCwd,
+		sessionManager: SessionManager.inMemory(invalidCwd),
 		ui: {
 			notify(message: string) {
 				notifications.push(message);
@@ -2521,6 +2642,7 @@ test("invalid config reload closes fallback Presence and blocks sends without tr
 	let replacement: A2aConnection | null = null;
 	const context = {
 		cwd,
+		sessionManager: SessionManager.inMemory(cwd),
 		ui: {
 			notify(message: string) {
 				notifications.push(message);

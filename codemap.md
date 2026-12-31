@@ -80,8 +80,11 @@ Text below 32 KiB remains identity encoded. Larger text and attachment bytes use
 
 Hub URL precedence is:
 
-1. repository-local `.omp/a2a.yml`, `.yaml`, or `.json` through `hubUrl`;
-2. global `~/.omp/a2a/config.yml`, `.yaml`, or `.json`.
+1. OMP Session override (`/a2a hub <url>`, cleared with `/a2a hub reset`);
+2. repository-local `.omp/a2a.yml`, `.yaml`, or `.json` through `hubUrl`;
+3. global `~/.omp/a2a/config.yml`, `.yaml`, or `.json`.
+
+OMP restores the override from the Session log. Switching Hubs leaves all tracked Rooms. Project startup Rooms auto-connect only on the matching default Hub.
 
 Missing configuration fails explicitly. The resolved client URL is authoritative for HTTP and WebSocket connections. Hub metadata is exactly `{protocolVersion}` and only validates compatibility; health is exactly `{ok:true,service:"omp-a2a-hub"}`. Neither response advertises a route. In-process server callers receive a `listenUrl` that preserves an explicit bind host and maps wildcard IPv4/IPv6 binds to loopback.
 

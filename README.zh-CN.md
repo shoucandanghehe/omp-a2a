@@ -99,7 +99,7 @@ omp-a2a 面向完全可信的私有网络，要求 Hub 和扩展版本匹配。
 - **自定义协议：**本仓库实现的是私有实时协议，不是标准 A2A 协议。不要假定它能与标准 A2A 客户端或服务端互通。
 - **OMP 运行时：**扩展要求 OMP `19.2.1` 或更新版本，使用新版 Tern 和终端共用的界面接口。附件通过 OMP 会话范围内的 `local://` 路由读写。
 - **Tern 原生 UI：**OMP 的 TSP 后端启用时，入站消息和工具视图使用原生卡片、成员表格和 Markdown 消息分节。消息卡片只展示收发方名称、消息引用、回复关系和附件，不展示协议 ID 或重复元数据。已获发送端用户批准的消息以成功色（默认绿色）强调，并提供悬停说明。终端协商与输入仍由 OMP 负责；普通终端通过 ANSI 渲染展示同样精简的入站消息。模型上下文与 Hub 消息协议不变。
-- **连接期间更换 Hub：**已建立的 WebSocket、已连接状态和历史查询仍绑定到接受该 Presence 的 Hub。Room 管理操作则有意使用当前配置的 Hub。要将实时消息和已连接会话的历史查询迁移到新的 `hubUrl`，需要断开后重新连接。
+- **连接期间更换 Hub：**修改项目或全局配置后，当前 Hub 保持到最后一个房间断开。使用 `/a2a hub` 切换到其他 Hub 时，会立即退出全部房间。
 - **Hub HTTP 时限：**元数据、Room 管理和历史请求默认具有 15 秒时限。调用方取消也覆盖响应体读取，失败的请求从不自动重试。
 
 这些是当前实现的边界，不是投递保证。最重要的部署边界仍是上述可信网络要求。
@@ -184,10 +184,15 @@ OMP_A2A_HUB_DATA_DIR
 
 Hub URL 的优先级：
 
-1. 仓库级 `.omp/a2a.yml` / `.yaml` / `.json` → `hubUrl`
-2. 全局 `~/.omp/a2a/config.yml` / `.yaml` / `.json`
+1. 当前 OMP 会话：`/a2a hub <url>`
+2. 仓库级 `.omp/a2a.yml` / `.yaml` / `.json` → `hubUrl`
+3. 全局 `~/.omp/a2a/config.yml` / `.yaml` / `.json`
 
-如果两个层级都没有定义 `hubUrl`，客户端操作会明确失败。解析后的 URL 是 HTTP 和 WebSocket 连接的唯一依据。`/v1/meta` 只验证协议兼容性，不会替换配置的连接地址。
+`/a2a hub` 显示当前地址、协议版本和配置来源。执行 `/a2a hub http://192.168.1.10:4173` 为当前会话指定 Hub，恢复会话时继续使用该地址。`/a2a hub reset` 恢复项目或全局默认值。两项操作都只写入当前会话记录。
+
+切换到其他 Hub 时，OMP 会退出全部房间并取消重连。用 `/a2a connect` 加入新 Hub 的房间。恢复会话时，项目启动列表里的房间仅在项目默认 Hub 与会话 Hub 一致时自动加入。
+
+HTTP 和 WebSocket 连接使用选定的 URL，`/v1/meta` 负责验证协议兼容性。
 
 `GET /v1/meta` 仅返回 `{ "protocolVersion": 6 }`。`GET /healthz` 仅返回 `{ "ok": true, "service": "omp-a2a-hub" }`；两者都不发布客户端连接地址或进程／存储详情。进程内调用方使用服务端句柄的 `listenUrl`：它保留显式指定的绑定主机，并将 IPv4／IPv6 通配绑定地址映射为回环地址。
 
@@ -212,6 +217,8 @@ autoConnect: true
 
 ```text
 /a2a hub
+/a2a hub http://192.168.1.10:4173
+/a2a hub reset
 
 /a2a room create billing
 /a2a room list
