@@ -31,6 +31,8 @@ type RoomSnapshot = {
 };
 type Snapshot = {
 	hubUrl?: string;
+	hubSource?: "connection" | "session" | "project" | "global";
+	sessionHubUrl?: string;
 	startupHubUrl?: string;
 	autoConnect: boolean;
 	startup: readonly { room: string; name: string }[];
@@ -67,6 +69,10 @@ export type ConsoleOptions = {
 	setStartup: (room: string, name?: string) => void;
 	loadSettings: () => { config: A2aLocalConfig | null; inheritedHub?: string };
 	listStartupRooms: (hubUrl: string, signal: AbortSignal) => Promise<A2aRoom[]>;
+	saveSessionHub: (
+		url: string | undefined,
+		signal: AbortSignal,
+	) => Promise<void>;
 	saveSettings: (config: ProjectDraft) => Promise<void>;
 	redraw: () => void;
 	close: () => void;
@@ -75,21 +81,32 @@ export type ConsoleOptions = {
 const en = {
 	title: "A2A Room workbench",
 	hubUnconfigured: "No Hub configured.",
-	currentHub: (url: string) => `Current Hub: ${url}`,
+	source: {
+		connection: "Active connection",
+		session: "Session",
+		project: "Project",
+		global: "Global",
+	},
 	startupHub: (url: string) => `Startup Hub: ${url}`,
 	refresh: "Refresh Rooms",
 	hubOnline: "Hub online",
 	hubUnavailable: "Hub unavailable",
 	retry: "Retry",
-	configureHub: "Set up Hub…",
+	session: {
+		title: "Session Settings",
+		hub: "Session Hub URL",
+		note: "This Hub follows this session when you resume it.",
+		switch: "Switching Hubs will leave all current Rooms.",
+		save: "Save Session Hub",
+		reset: "Restore default",
+		saved: "Session Hub saved.",
+		resetDone: "Restored the default Hub.",
+	},
 	settings: "Project Settings",
 	project: {
 		startup: "Startup Rooms",
 		hub: "Startup Hub URL",
-		inherit: (url?: string) =>
-			url
-				? `Leave blank to use the global Hub: ${url}`
-				: "Enter a Hub URL to connect.",
+		inherit: (url: string) => `Leave blank to use the global Hub: ${url}`,
 		auto: (enabled: boolean) => `Connect at startup: ${enabled ? "on" : "off"}`,
 		openRooms: (count: number) => `Startup Rooms (${count})`,
 		empty: "No startup Rooms.",
@@ -147,8 +164,6 @@ const en = {
 		`Startup: ${name} · Auto-connect ${enabled ? "on" : "off"}`,
 	startupMissing: (enabled: boolean) =>
 		`Not saved for startup · Auto-connect ${enabled ? "on" : "off"}`,
-	startupNeedsName: "Join to save your name for startup.",
-	currentName: (name: string) => `Current name: ${name}`,
 	startupMismatch:
 		"Startup is configured for another Hub. Open Project Settings to change it.",
 	startupAdded: "Added to startup.",
@@ -184,19 +199,32 @@ const consoleCopy = {
 	zh: {
 		title: "A2A 房间工作台",
 		hubUnconfigured: "未配置 Hub。",
-		currentHub: (url) => `当前 Hub：${url}`,
+		source: {
+			connection: "当前连接",
+			session: "会话配置",
+			project: "项目配置",
+			global: "全局配置",
+		},
 		startupHub: (url) => `启动 Hub：${url}`,
 		refresh: "刷新房间",
 		hubOnline: "Hub 在线",
 		hubUnavailable: "Hub 无法连接",
 		retry: "重试",
-		configureHub: "设置 Hub…",
+		session: {
+			title: "会话设置",
+			hub: "会话 Hub 地址",
+			note: "仅对本会话生效，恢复会话时继续使用。",
+			switch: "切换 Hub 会退出当前所有房间。",
+			save: "保存会话设置",
+			reset: "恢复默认",
+			saved: "已保存会话设置。",
+			resetDone: "已恢复默认 Hub。",
+		},
 		settings: "项目设置",
 		project: {
 			startup: "启动房间",
 			hub: "启动 Hub 地址",
-			inherit: (url) =>
-				url ? `留空时使用全局 Hub：${url}` : "填写 Hub 地址以连接。",
+			inherit: (url) => `留空时使用全局 Hub：${url}`,
 			auto: (enabled) => `启动时自动连接：${enabled ? "开启" : "关闭"}`,
 			openRooms: (count) => `启动房间（${count}）`,
 			empty: "暂无启动房间。",
@@ -254,8 +282,6 @@ const consoleCopy = {
 			`启动名称：${name} · 自动连接${enabled ? "已开启" : "已关闭"}`,
 		startupMissing: (enabled) =>
 			`未加入启动列表 · 自动连接${enabled ? "已开启" : "已关闭"}`,
-		startupNeedsName: "加入房间后可保存启动名称。",
-		currentName: (name) => `当前名称：${name}`,
 		startupMismatch: "启动设置指向另一个 Hub。请到项目设置中修改。",
 		startupAdded: "已加入启动列表。",
 		startupRemoved: "已从启动列表移除。",
@@ -297,7 +323,7 @@ type Request =
 	| "settings-save"
 	| "startup-browse";
 type ProjectDraft = A2aLocalConfig & { autoConnect: boolean };
-type Settings = {
+type ProjectSettings = {
 	level: "project" | "startup" | "room";
 	draft: ProjectDraft;
 	inheritedHub?: string;
@@ -307,6 +333,7 @@ type Settings = {
 	choiceIndex: number;
 	error?: string;
 };
+type Settings = ProjectSettings | { level: "session"; error?: string };
 type Form =
 	| { kind: "create" }
 	| { kind: "join"; room: string; create?: true }
@@ -315,7 +342,9 @@ type Control = {
 	id: string;
 	label: string;
 	value?: string;
-	tone?: "accent" | "error";
+	variant?: TspProps<"button">["variant"];
+	active?: boolean;
+	icon?: string;
 };
 
 function node<K extends TspKind>(
@@ -398,7 +427,7 @@ export class A2aConsole {
 	#disposeView?: () => void;
 	#inputs?: Record<FieldId, UiNode<"input">>;
 	#columns = () => 100;
-	#project?: Settings;
+	#panel?: Settings;
 	readonly #requests = new Map<Request, AbortController>();
 	#focus = "search";
 	#hubUrl?: string;
@@ -426,7 +455,7 @@ export class A2aConsole {
 		this.#copy = consoleCopy[options.language];
 		const snapshot = options.snapshot();
 		this.#hubUrl = snapshot.hubUrl;
-		if (!snapshot.hubUrl) this.#focus = "settings";
+		if (!snapshot.hubUrl) this.#focus = "session";
 		this.#room = this.#visibleRooms(snapshot)[0];
 		void this.#loadRooms();
 	}
@@ -500,7 +529,7 @@ export class A2aConsole {
 			this.#form = undefined;
 			this.#detailOpen = false;
 			this.#showHistory = false;
-			if (!this.#project) this.#focus = snapshot.hubUrl ? "search" : "settings";
+			if (!this.#panel) this.#focus = snapshot.hubUrl ? "search" : "session";
 			this.#room = this.#visibleRooms(snapshot)[0];
 			this.#clearRoomContent();
 			void this.#loadRooms();
@@ -639,11 +668,11 @@ export class A2aConsole {
 		);
 	}
 
-	#settings(): void {
+	#openProjectSettings(): void {
 		try {
 			const { config, inheritedHub } = this.#options.loadSettings();
 			this.#hubInput.setValue(config?.hubUrl ?? "");
-			this.#project = {
+			this.#panel = {
 				level: "project",
 				draft: {
 					rooms: [...(config?.rooms ?? [])],
@@ -659,21 +688,31 @@ export class A2aConsole {
 		}
 	}
 
-	#settingsControls(settings: Settings): Control[] {
+	#settingsControls(settings: Settings, snapshot: Snapshot): Control[] {
 		const copy = this.#copy.project;
 		switch (settings.level) {
+			case "session":
+				return [
+					{
+						id: "cfg-save",
+						label: this.#copy.session.save,
+						variant: "primary",
+					},
+					...(snapshot.sessionHubUrl
+						? [{ id: "cfg-reset", label: this.#copy.session.reset }]
+						: []),
+					{ id: "cfg-back", label: copy.cancel },
+				];
 			case "project":
-				return this.#requests.has("settings-save")
-					? []
-					: [
-							{ id: "cfg-auto", label: copy.auto(settings.draft.autoConnect) },
-							{
-								id: "cfg-startup",
-								label: copy.openRooms(settings.draft.rooms.length),
-							},
-							{ id: "cfg-save", label: copy.save, tone: "accent" },
-							{ id: "cfg-back", label: copy.cancel },
-						];
+				return [
+					{ id: "cfg-auto", label: copy.auto(settings.draft.autoConnect) },
+					{
+						id: "cfg-startup",
+						label: copy.openRooms(settings.draft.rooms.length),
+					},
+					{ id: "cfg-save", label: copy.save, variant: "primary" },
+					{ id: "cfg-back", label: copy.cancel },
+				];
 			case "startup":
 				return [
 					{ id: "cfg-add", label: copy.add },
@@ -681,7 +720,7 @@ export class A2aConsole {
 				];
 			case "room":
 				return [
-					{ id: "cfg-apply", label: copy.apply, tone: "accent" },
+					{ id: "cfg-apply", label: copy.apply, variant: "primary" },
 					...(settings.editing !== undefined
 						? [{ id: "cfg-remove", label: copy.remove }]
 						: []),
@@ -693,7 +732,7 @@ export class A2aConsole {
 		}
 	}
 
-	#startupChoices(settings: Settings): A2aRoom[] {
+	#startupChoices(settings: ProjectSettings): A2aRoom[] {
 		const query = this.#startupRoom.getValue().trim().toLowerCase();
 		return (settings.choices ?? []).filter(
 			({ name, displayName }) =>
@@ -702,7 +741,7 @@ export class A2aConsole {
 		);
 	}
 
-	#editStartup(settings: Settings, index?: number): void {
+	#editStartup(settings: ProjectSettings, index?: number): void {
 		settings.level = "room";
 		settings.editing = index;
 		settings.choices = undefined;
@@ -725,19 +764,53 @@ export class A2aConsole {
 				settings.level = "project";
 				this.#focus = "cfg-startup";
 				break;
+			case "session":
 			case "project":
-				this.#project = undefined;
-				this.#focus = "settings";
+				this.#panel = undefined;
+				this.#focus = settings.level === "session" ? "session" : "settings";
 		}
 	}
 
 	#runSettings(settings: Settings, id: string): void {
 		if (this.#requests.has("settings-save")) return;
 		settings.error = undefined;
+		if (id === "cfg-back") {
+			this.#backFromSettings(settings);
+			return;
+		}
+		if (id === "cfg-save" || id === "cfg-reset") {
+			const hubUrl = this.#hubInput.getValue().trim();
+			const reset = id === "cfg-reset";
+			const copy = this.#copy;
+			void this.#request(
+				"settings-save",
+				(signal) =>
+					settings.level === "session"
+						? this.#options.saveSessionHub(reset ? undefined : hubUrl, signal)
+						: this.#options.saveSettings({
+								...settings.draft,
+								hubUrl: hubUrl || undefined,
+							}),
+				() => {
+					this.#backFromSettings(settings);
+					this.#feedback = {
+						text:
+							settings.level === "project"
+								? copy.project.saved
+								: reset
+									? copy.session.resetDone
+									: copy.session.saved,
+					};
+				},
+				(error) => {
+					settings.error = error;
+					this.#focus = "cfg-hub";
+				},
+			);
+			return;
+		}
+		if (settings.level === "session") return;
 		switch (id) {
-			case "cfg-back":
-				this.#backFromSettings(settings);
-				break;
 			case "cfg-auto":
 				settings.draft.autoConnect = !settings.draft.autoConnect;
 				break;
@@ -809,26 +882,6 @@ export class A2aConsole {
 				settings.draft.rooms[index] = { room, name };
 				settings.roomIndex = index;
 				this.#backFromSettings(settings);
-				break;
-			}
-			case "cfg-save": {
-				const hubUrl = this.#hubInput.getValue().trim();
-				void this.#request(
-					"settings-save",
-					() =>
-						this.#options.saveSettings({
-							...settings.draft,
-							hubUrl: hubUrl || undefined,
-						}),
-					() => {
-						this.#backFromSettings(settings);
-						this.#feedback = { text: this.#copy.project.saved };
-					},
-					(error) => {
-						settings.error = error;
-						this.#focus = "cfg-save";
-					},
-				);
 				break;
 			}
 		}
@@ -994,7 +1047,7 @@ export class A2aConsole {
 			!this.#requests.has("mutation")
 				? [{ id: "create", label: this.#copy.create }]
 				: []),
-			{ id: "close", label: this.#copy.close },
+			{ id: "close", label: this.#copy.close, variant: "quiet" },
 		];
 	}
 
@@ -1005,7 +1058,7 @@ export class A2aConsole {
 		const tracked = this.#tracked(snapshot);
 		const controls: Control[] = tracked
 			? [{ id: "leave", label: copy.leave, value: room }]
-			: [{ id: "join", label: copy.join, value: room, tone: "accent" }];
+			: [{ id: "join", label: copy.join, value: room, variant: "primary" }];
 		if (!this.#startupMismatch(snapshot)) {
 			if (this.#startup(snapshot))
 				controls.push({
@@ -1020,13 +1073,18 @@ export class A2aConsole {
 					value: room,
 				});
 		}
-		controls.push({ id: "history", label: copy.history, value: room });
+		controls.push({
+			id: "history",
+			label: copy.history,
+			value: room,
+			icon: "history",
+		});
 		if (!tracked)
 			controls.push({
 				id: "delete",
 				label: copy.delete,
 				value: room,
-				tone: "error",
+				variant: "danger",
 			});
 		return controls;
 	}
@@ -1048,7 +1106,7 @@ export class A2aConsole {
 							? copy.confirmCreate
 							: copy.confirmDelete,
 				value: form.kind === "create" ? "create" : `${form.kind}:${form.room}`,
-				tone: form.kind === "delete" ? "error" : "accent",
+				variant: form.kind === "delete" ? "danger" : "primary",
 			},
 		];
 	}
@@ -1080,16 +1138,32 @@ export class A2aConsole {
 	}
 
 	#controls(snapshot: Snapshot, narrow: boolean): Control[] {
-		if (this.#project) {
-			return [
-				...this.#settingsControls(this.#project),
-				...(!this.#requests.has("settings-save")
-					? [{ id: "cfg-close", label: this.#copy.close }]
-					: []),
-			];
-		}
 		if (this.#form) return this.#formControls();
 		const copy = this.#copy;
+		const navigation: Control[] = [
+			{
+				id: "session",
+				label: copy.session.title,
+				icon: "monitor",
+				variant: snapshot.hubUrl || this.#panel ? "quiet" : "primary",
+				active: this.#panel?.level === "session",
+			},
+			{
+				id: "settings",
+				label: copy.settings,
+				icon: "folder",
+				variant: "quiet",
+				active: this.#panel && this.#panel.level !== "session",
+			},
+		];
+		if (this.#panel) {
+			if (this.#requests.has("settings-save")) return [];
+			return [
+				...this.#settingsControls(this.#panel, snapshot),
+				{ id: "cfg-close", label: copy.backList, variant: "quiet" },
+				...(narrow ? [] : navigation),
+			];
+		}
 		const controls: Control[] = [];
 		if (narrow && this.#detailOpen) {
 			if (!this.#showHistory)
@@ -1101,12 +1175,9 @@ export class A2aConsole {
 					id: "create-join",
 					label: `${copy.confirmCreateAndJoin} · ${literal(candidate)}`,
 					value: candidate,
-					tone: "accent",
+					variant: "primary",
 				});
-			controls.push({
-				id: "settings",
-				label: snapshot.hubUrl ? copy.settings : copy.configureHub,
-			});
+			if (!this.#requests.has("mutation")) controls.push(...navigation);
 		}
 		if (!narrow || this.#detailOpen) {
 			if (this.#showHistory) controls.push(...this.#historyControls());
@@ -1117,22 +1188,26 @@ export class A2aConsole {
 	}
 
 	#run(control: Control, snapshot: Snapshot): void {
-		if (this.#project) {
-			if (control.id === "cfg-close") {
-				this.#cancel("startup-browse");
-				this.#project = undefined;
-				this.#focus = this.#showHistory ? "sender" : "search";
-			} else this.#runSettings(this.#project, control.id);
-			this.#redraw();
-			return;
-		}
+		if (control.active) return;
+		this.#feedback = undefined;
 		const room = this.#room;
 		switch (control.id) {
+			case "cfg-close":
+				this.#cancel("startup-browse");
+				this.#panel = undefined;
+				this.#focus = snapshot.hubUrl ? "search" : "session";
+				break;
 			case "close":
 				this.#close();
 				return;
+			case "session":
+				this.#cancel("startup-browse");
+				this.#hubInput.setValue(snapshot.sessionHubUrl ?? "");
+				this.#panel = { level: "session" };
+				this.#focus = "cfg-hub";
+				break;
 			case "settings":
-				this.#settings();
+				this.#openProjectSettings();
 				break;
 			case "refresh":
 				void this.#loadRooms(true);
@@ -1203,6 +1278,8 @@ export class A2aConsole {
 			case "attachments":
 				void this.#loadAttachments();
 				break;
+			default:
+				if (this.#panel) this.#runSettings(this.#panel, control.id);
 		}
 		this.#redraw();
 	}
@@ -1225,9 +1302,10 @@ export class A2aConsole {
 	}
 
 	#edited(field: string, snapshot: Snapshot): void {
-		if (this.#project) {
-			this.#project.error = undefined;
-			if (field === "cfg-room") this.#project.choiceIndex = 0;
+		if (this.#panel) {
+			this.#panel.error = undefined;
+			if (field === "cfg-room" && this.#panel.level === "room")
+				this.#panel.choiceIndex = 0;
 			return;
 		}
 		if (field === "search") {
@@ -1255,10 +1333,10 @@ export class A2aConsole {
 		controls: Control[],
 		narrow: boolean,
 	): string[] {
-		if (this.#project) {
-			const entries = this.#settingsList(this.#project);
+		if (this.#panel) {
+			const entries = this.#settingsList(this.#panel);
 			return [
-				...this.#settingsFields(this.#project),
+				...this.#settingsFields(this.#panel),
 				...(entries?.rows.length ? [entries.id] : []),
 				...controls.map(({ id }) => id),
 			];
@@ -1296,7 +1374,7 @@ export class A2aConsole {
 			if (control) this.#run(control, snapshot);
 		};
 		if (widgetKeyMatches(key, "select.cancel")) {
-			if (this.#project) run("cfg-back");
+			if (this.#panel) run("cfg-back");
 			else if (this.#form) run("cancel");
 			else if (this.#showHistory) run("back-room");
 			else if (narrow && this.#detailOpen) run("back-list");
@@ -1334,7 +1412,8 @@ export class A2aConsole {
 					run("attachments");
 					break;
 				case "cfg-hub":
-					this.#focus = "cfg-auto";
+					if (this.#panel?.level === "session") run("cfg-save");
+					else this.#focus = "cfg-auto";
 					break;
 				case "cfg-room":
 					this.#focus = "cfg-name";
@@ -1344,7 +1423,7 @@ export class A2aConsole {
 					break;
 				case "cfg-rooms":
 				case "cfg-choices":
-					if (this.#project) this.#runSettings(this.#project, focus);
+					if (this.#panel) this.#runSettings(this.#panel, focus);
 					break;
 				default:
 					run(focus);
@@ -1355,15 +1434,19 @@ export class A2aConsole {
 			widgetKeyMatches(key, "select.down")
 		) {
 			const delta = widgetKeyMatches(key, "select.up") ? -1 : 1;
-			if (this.#project && (focus === "cfg-rooms" || focus === "cfg-choices")) {
-				const entries = this.#settingsList(this.#project);
+			if (
+				this.#panel &&
+				this.#panel.level !== "session" &&
+				(focus === "cfg-rooms" || focus === "cfg-choices")
+			) {
+				const entries = this.#settingsList(this.#panel);
 				if (entries?.rows.length) {
 					const index = Math.max(
 						0,
 						Math.min(entries.rows.length - 1, entries.index + delta),
 					);
-					if (focus === "cfg-rooms") this.#project.roomIndex = index;
-					else this.#project.choiceIndex = index;
+					if (focus === "cfg-rooms") this.#panel.roomIndex = index;
+					else this.#panel.choiceIndex = index;
 				}
 			} else if (focus === "search" || focus === "room-list") {
 				const rooms = this.#visibleRooms(snapshot);
@@ -1389,7 +1472,7 @@ export class A2aConsole {
 					focus;
 			}
 		} else if (
-			!this.#project &&
+			!this.#panel &&
 			!this.#form &&
 			(widgetKeyMatches(key, "select.pageUp") ||
 				widgetKeyMatches(key, "select.pageDown"))
@@ -1416,17 +1499,20 @@ export class A2aConsole {
 		return true;
 	}
 
-	#button({ id, label, value, tone }: Control, face = label): UiNode<"button"> {
+	#button(
+		{ id, label, value, variant, icon, active }: Control,
+		face = label,
+	): UiNode<"button"> {
 		const action = value === undefined ? id : `${id}=${value}`;
 		return node("button", {
 			key: id === "focus" ? `focus-${value}` : id,
 			text: face,
 			title: label,
 			aria: label,
-			size: "sm",
-			on: this.#focus === id,
-			variant:
-				tone === "error" ? "danger" : tone === "accent" ? "primary" : "default",
+			size: id === "close" ? "sm" : "md",
+			icon: nativeRendering() ? icon : undefined,
+			on: this.#focus === id || active,
+			variant,
 			actions: { click: action },
 			onAction: (act, event) => {
 				if (
@@ -1436,8 +1522,8 @@ export class A2aConsole {
 					return;
 				const snapshot = this.#snapshot();
 				if (id === "focus") {
-					const fields = this.#project
-						? this.#settingsFields(this.#project)
+					const fields = this.#panel
+						? this.#settingsFields(this.#panel)
 						: [this.#showHistory ? "sender" : "name"];
 					const field = fields.find((field) => field === value);
 					if (field) this.#focusField(field as FieldId);
@@ -1508,7 +1594,7 @@ export class A2aConsole {
 			aria: label,
 			text: () => field.line().text,
 			cursor: () => field.line().cursor,
-			placeholder: label,
+			placeholder: id === "cfg-hub" ? "https://…" : label,
 			grow: 1,
 			term: () => {
 				this.#revision();
@@ -1595,13 +1681,13 @@ export class A2aConsole {
 	}
 
 	#describeHistory(width: number): JSXNode {
-		const [back, ...controls] = this.#historyControls();
+		const [back, filter, ...controls] = this.#historyControls();
 		const messages = this.#historyPage?.messages ?? [];
 		const notice = this.#historyNotice();
 		const message = this.#message;
 		const selectMessage = (ref: string) => {
 			this.#snapshot();
-			if (this.#disposed || !this.#showHistory || this.#project || this.#form)
+			if (this.#disposed || !this.#showHistory || this.#panel || this.#form)
 				return;
 			const next = this.#historyPage?.messages.find(
 				(entry) => entry.ref === ref,
@@ -1621,10 +1707,22 @@ export class A2aConsole {
 			Math.max(0, wrapped.length - DETAIL_LINES),
 		);
 		return [
-			back && this.#room && this.#button(back, `‹ ${literal(this.#room)}`),
-			text(this.#copy.history, "strong"),
-			this.#describeInput("sender"),
-			this.#buttons(controls),
+			node("row", {
+				align: "center",
+				gap: "md",
+				children: [
+					back && this.#room && this.#button(back, `‹ ${literal(this.#room)}`),
+					text(this.#copy.history, "strong"),
+				],
+			}),
+			node(nativeRendering() ? "row" : "col", {
+				align: nativeRendering() ? "center" : "start",
+				gap: nativeRendering() ? "sm" : "none",
+				children: [
+					this.#describeInput("sender"),
+					filter && this.#button(filter),
+				],
+			}),
 			notice && text(notice),
 			messages.length > 0 &&
 				node("list", {
@@ -1645,8 +1743,9 @@ export class A2aConsole {
 						}),
 					),
 				}),
+			this.#buttons(controls.filter(({ id }) => id !== "attachments")),
 			message &&
-				node("section", {
+				node("card", {
 					key: "message",
 					head: `${literal(message.ref)} · ${literal(message.from)}`,
 					children: [
@@ -1663,6 +1762,7 @@ export class A2aConsole {
 						!nativeRendering() &&
 							wrapped.length > DETAIL_LINES &&
 							text(this.#copy.scroll, "muted"),
+						this.#buttons(controls.filter(({ id }) => id === "attachments")),
 					],
 				}),
 		];
@@ -1686,21 +1786,10 @@ export class A2aConsole {
 		];
 	}
 
-	#hubLines(snapshot: Snapshot): string[] {
-		const copy = this.#copy;
-		return [
-			snapshot.hubUrl
-				? copy.currentHub(literal(snapshot.hubUrl))
-				: copy.hubUnconfigured,
-			...(snapshot.startupHubUrl && this.#startupMismatch(snapshot)
-				? [copy.startupHub(literal(snapshot.startupHubUrl))]
-				: []),
-		];
-	}
-
 	#settingsFields(settings: Settings): FieldId[] {
 		if (this.#requests.has("settings-save")) return [];
-		if (settings.level === "project") return ["cfg-hub"];
+		if (settings.level === "project" || settings.level === "session")
+			return ["cfg-hub"];
 		if (settings.level === "room") return ["cfg-room", "cfg-name"];
 		return [];
 	}
@@ -1727,17 +1816,31 @@ export class A2aConsole {
 
 	#settingsHeading(settings: Settings): string {
 		const copy = this.#copy;
+		if (settings.level === "session") return copy.session.title;
 		if (settings.level === "project") return copy.settings;
 		const path = `${copy.settings} › ${copy.project.startup}`;
 		if (settings.level === "startup") return path;
 		return `${path} › ${settings.editing === undefined ? copy.project.add : copy.project.edit}`;
 	}
 
-	#describeSettings(settings: Settings): JSXNode {
+	#describeSettings(
+		settings: Settings,
+		snapshot: Snapshot,
+		controls: Control[],
+		narrow: boolean,
+	): JSXNode {
 		const copy = this.#copy;
+		const actions = controls.filter(
+			({ id }) => id.startsWith("cfg-") && id !== "cfg-close",
+		);
 		const entries = this.#settingsList(settings);
 		const select = (room: string) => {
-			if (this.#disposed || this.#project !== settings) return;
+			if (
+				this.#disposed ||
+				this.#panel !== settings ||
+				settings.level === "session"
+			)
+				return;
 			const current = this.#settingsList(settings);
 			if (!entries || entries.id !== current?.id) return;
 			const index = current.rows.findIndex((entry) => entry.room === room);
@@ -1752,16 +1855,34 @@ export class A2aConsole {
 				gap: "sm",
 				align: "center",
 				children: [
-					text(this.#settingsHeading(settings), "strong"),
-					!this.#requests.has("settings-save") &&
-						this.#button({ id: "cfg-close", label: copy.close }, "×"),
+					text(this.#settingsHeading(settings), "strong accent"),
+					narrow &&
+						!this.#requests.has("settings-save") &&
+						this.#button(
+							{ id: "cfg-close", label: copy.backList, variant: "quiet" },
+							`‹ ${copy.backList}`,
+						),
 				],
+				justify: "between",
 			}),
-			settings.level === "project" && [
-				text(copy.project.note),
-				text(copy.project.inherit(settings.inheritedHub)),
-			],
-			this.#settingsFields(settings).map((id) => this.#describeInput(id)),
+			settings.level === "session" && text(copy.session.note, "muted"),
+			settings.level === "project" && text(copy.project.note, "muted"),
+			this.#settingsFields(settings).map((id) =>
+				node("col", {
+					gap: "xs",
+					children: [
+						this.#focus === id &&
+							text(this.#inputs?.[id].props().title ?? "", "strong"),
+						this.#describeInput(id),
+					],
+				}),
+			),
+			settings.level === "session" &&
+				snapshot.rooms.length > 0 &&
+				text(copy.session.switch, "warning"),
+			settings.level === "project" &&
+				settings.inheritedHub &&
+				text(copy.project.inherit(settings.inheritedHub), "muted"),
 			entries &&
 				node("list", {
 					key: entries.id,
@@ -1784,11 +1905,19 @@ export class A2aConsole {
 				node("spinner", { label: copy.working }),
 			this.#requests.has("startup-browse") &&
 				node("spinner", { label: copy.loadingRooms }),
-			this.#buttons(this.#settingsControls(settings)),
+			settings.level === "project" &&
+				this.#buttons(
+					actions.filter(({ id }) => id === "cfg-auto" || id === "cfg-startup"),
+				),
+			node("rule", {}),
+			this.#buttons(
+				actions.filter(({ id }) => id !== "cfg-auto" && id !== "cfg-startup"),
+			),
 		];
 	}
 
 	#buttons(controls: Control[]): JSXNode {
+		if (!controls.length) return;
 		const children = controls.map((control) => this.#button(control));
 		return nativeRendering()
 			? node("row", { gap: "sm", wrap: true, children })
@@ -1812,16 +1941,36 @@ export class A2aConsole {
 		split: boolean,
 	): UiNode<"col"> {
 		const copy = this.#copy;
+		const basis = split
+			? nativeRendering()
+				? 0.31
+				: Math.floor(this.#columns() / 3)
+			: undefined;
+		const navigation = controls
+			.filter(({ id }) => id === "session" || id === "settings")
+			.map((control) => this.#button(control));
+		if (this.#panel) {
+			const back = controls.find(({ id }) => id === "cfg-close");
+			return node("col", {
+				key: "settings-nav",
+				basis,
+				gap: "sm",
+				children: [
+					back && this.#button(back, `‹ ${copy.backList}`),
+					node("rule", {}),
+					...navigation,
+				],
+			});
+		}
 		const groups = this.#roomGroups(snapshot);
 		const empty = this.#emptyRoomList(snapshot);
-		const enabled =
-			!this.#project && !this.#form && !this.#requests.has("mutation");
+		const enabled = !this.#requests.has("mutation");
 		const select = (name: string, activate = false) => {
 			const current = this.#snapshot();
 			if (
 				this.#disposed ||
 				this.#form ||
-				this.#project ||
+				this.#panel ||
 				this.#requests.has("mutation") ||
 				!this.#visibleRooms(current).includes(name)
 			)
@@ -1835,16 +1984,10 @@ export class A2aConsole {
 		};
 		return node("col", {
 			key: "rooms",
-			basis: split
-				? nativeRendering()
-					? 0.34
-					: Math.floor(this.#columns() / 3)
-				: undefined,
+			gap: nativeRendering() ? "sm" : "none",
+			basis,
 			children: [
-				snapshot.hubUrl &&
-					(this.#project || this.#showHistory
-						? text(literal(this.#search.getValue()) || copy.search, "muted")
-						: this.#describeInput("search")),
+				snapshot.hubUrl && !this.#showHistory && this.#describeInput("search"),
 				...(["tracked", "discovered"] as const).flatMap((group) => {
 					const names = groups[group];
 					if (!names.length) return [];
@@ -1852,10 +1995,18 @@ export class A2aConsole {
 						this.#room && names.includes(this.#room) ? this.#room : null;
 					const canDelete = enabled && group === "discovered";
 					return [
-						text(
-							copy[group],
-							this.#focus === "room-list" && selected ? "accent" : "muted",
-						),
+						node("text", {
+							spans: [
+								{
+									t: copy[group],
+									s:
+										this.#focus === "room-list" && selected
+											? "accent strong"
+											: "muted strong",
+								},
+								{ t: `  ${names.length}`, s: "muted num" },
+							],
+						}),
 						node("list", {
 							key: `${group}-list`,
 							selected,
@@ -1887,6 +2038,7 @@ export class A2aConsole {
 								return node("item", {
 									key: name,
 									label: literal(name),
+									icon: nativeRendering() ? "hash" : undefined,
 									value:
 										room?.state === "connected" && room.self
 											? literal(room.self)
@@ -1903,7 +2055,7 @@ export class A2aConsole {
 										const current = this.#snapshot();
 										if (
 											this.#form ||
-											this.#project ||
+											this.#panel ||
 											this.#requests.has("mutation") ||
 											!this.#roomGroups(current).discovered.includes(name)
 										)
@@ -1923,8 +2075,10 @@ export class A2aConsole {
 						? text(empty)
 						: undefined,
 				...controls
-					.filter(({ id }) => id === "settings" || id === "create-join")
+					.filter(({ id }) => id === "create-join")
 					.map((control) => this.#button(control)),
+				snapshot.hubUrl && !this.#showHistory && node("rule", {}),
+				...navigation,
 			],
 		});
 	}
@@ -1946,51 +2100,82 @@ export class A2aConsole {
 		const roster = nativeRendering()
 			? members
 			: members.slice(offset, offset + DETAIL_LINES);
+		const back = controls.find(({ id }) => id === "back-list");
 		return [
+			back && this.#button(back),
 			node("row", {
 				gap: "sm",
+				align: "center",
+				justify: "between",
 				wrap: true,
 				children: [
-					text(literal(room), "strong"),
-					node("badge", {
-						text: this.#status(tracked),
-						tone:
-							tracked?.state === "connected"
-								? "success"
-								: tracked
-									? "pending"
-									: "muted",
+					node("row", {
+						gap: "sm",
+						align: "center",
+						children: [
+							text(`# ${literal(room)}`, "strong accent"),
+							node("badge", {
+								text: this.#status(tracked),
+								tone:
+									tracked?.state === "connected"
+										? "success"
+										: tracked
+											? "pending"
+											: "muted",
+							}),
+						],
 					}),
+					this.#buttons(
+						controls.filter(
+							({ id }) => id === "history" || id === "join" || id === "leave",
+						),
+					),
 				],
 			}),
-			tracked?.state === "connected" &&
-				tracked.self &&
-				text(copy.currentName(literal(tracked.self)), "muted"),
-			text(this.#startupLabel(snapshot)),
-			!this.#startupMismatch(snapshot) &&
-				!this.#startup(snapshot) &&
-				!tracked?.self &&
-				text(copy.startupNeedsName, "muted"),
 			feedback && text(feedback.text, feedback.error ? "error" : "success"),
 			this.#requests.has("mutation") &&
 				node("spinner", { label: copy.working }),
-			this.#buttons(controls),
-			text(
-				members.length ? `${copy.members} · ${members.length}` : copy.members,
-				"strong",
-			),
-			node("list", {
-				key: "members-list",
-				max: { lines: DETAIL_LINES },
-				empty:
-					tracked?.state === "connected" ? copy.noMembers : copy.joinForMembers,
-				children: roster.map((name) =>
-					node("item", { key: name, label: name }),
-				),
+			node("card", {
+				key: "roster",
+				head: members.length
+					? `${copy.members} · ${members.length}`
+					: copy.members,
+				children: [
+					node("list", {
+						key: "members-list",
+						max: { lines: DETAIL_LINES },
+						empty:
+							tracked?.state === "connected"
+								? copy.noMembers
+								: copy.joinForMembers,
+						children: roster.map((name) =>
+							node("item", {
+								key: name,
+								label: name,
+								icon: nativeRendering() ? "user" : undefined,
+							}),
+						),
+					}),
+					!nativeRendering() &&
+						members.length > DETAIL_LINES &&
+						text(copy.membersScroll, "muted"),
+				],
 			}),
-			!nativeRendering() &&
-				members.length > DETAIL_LINES &&
-				text(copy.membersScroll, "muted"),
+			node(nativeRendering() ? "row" : "col", {
+				align: nativeRendering() ? "center" : "start",
+				justify: "between",
+				wrap: true,
+				gap: nativeRendering() ? "sm" : "none",
+				children: [
+					text(this.#startupLabel(snapshot)),
+					this.#buttons(
+						controls.filter(
+							({ id }) => id === "add-startup" || id === "remove-startup",
+						),
+					),
+				],
+			}),
+			!tracked && this.#buttons(controls.filter(({ id }) => id === "delete")),
 		];
 	}
 
@@ -2002,10 +2187,10 @@ export class A2aConsole {
 		const controls = this.#controls(snapshot, narrow);
 		const feedback = this.#feedbackFor();
 		const showRooms =
-			!this.#form && (!narrow || (!this.#detailOpen && !this.#project));
+			!this.#form && (!narrow || (!this.#detailOpen && !this.#panel));
 		const showOverview = this.#room && (!narrow || this.#detailOpen);
 		const showDetail =
-			this.#form || this.#project || this.#showHistory || showOverview;
+			this.#form || this.#panel || this.#showHistory || showOverview;
 		const split = showRooms && Boolean(showDetail);
 		const detailWidth = Math.max(
 			1,
@@ -2013,76 +2198,89 @@ export class A2aConsole {
 		);
 		const detail = this.#form
 			? this.#describeForm(this.#form)
-			: this.#project
-				? this.#describeSettings(this.#project)
+			: this.#panel
+				? this.#describeSettings(this.#panel, snapshot, controls, narrow)
 				: this.#showHistory
 					? this.#describeHistory(detailWidth)
 					: showOverview && this.#room
-						? this.#describeRoom(
-								snapshot,
-								this.#room,
-								controls.filter(({ id }) =>
-									[
-										"back-list",
-										"join",
-										"leave",
-										"add-startup",
-										"remove-startup",
-										"history",
-										"delete",
-									].includes(id),
-								),
-							)
+						? this.#describeRoom(snapshot, this.#room, controls)
 						: undefined;
 		const rooms =
 			showRooms && this.#describeRoomList(snapshot, controls, split);
-		const headerButtons = [
-			...controls
-				.filter(({ id }) => id === "refresh" || id === "create")
-				.map((control) => this.#button(control)),
-			this.#button({ id: "close", label: copy.close }, "×"),
-		];
+		const native = nativeRendering();
+		const toolbar = node("row", {
+			gap: "sm",
+			align: "center",
+			children: [
+				...controls
+					.filter(({ id }) => id === "refresh" || id === "create")
+					.map((control) => this.#button(control)),
+				this.#button({ id: "close", label: copy.close, variant: "quiet" }, "×"),
+			],
+		});
+		const panel =
+			detail &&
+			node("col", {
+				key: "detail",
+				gap: native ? "md" : "none",
+				grow: 1,
+				basis: split ? (native ? 0.55 : 0) : undefined,
+				children: detail,
+			});
 		return [
 			node("row", {
 				gap: "sm",
-				wrap: true,
+				align: "center",
+				justify: "between",
 				children: [
-					text(copy.title, "strong"),
-					snapshot.hubUrl &&
-						(this.#requests.has("list")
-							? node("spinner", { label: copy.loadingRooms })
-							: node("badge", {
-									text:
-										this.#listError === undefined
-											? copy.hubOnline
-											: copy.hubUnavailable,
-									tone: this.#listError === undefined ? "success" : "error",
-								})),
-					nativeRendering() && headerButtons,
+					node("row", {
+						gap: "md",
+						align: "center",
+						wrap: true,
+						children: [
+							text(copy.title, "strong accent"),
+							snapshot.hubUrl &&
+								(this.#requests.has("list")
+									? node("spinner", { label: copy.loadingRooms })
+									: node("badge", {
+											text:
+												this.#listError === undefined
+													? copy.hubOnline
+													: copy.hubUnavailable,
+											tone: this.#listError === undefined ? "success" : "error",
+										})),
+						],
+					}),
+					native && toolbar,
 				],
 			}),
-			!nativeRendering() && node("row", { gap: "sm", children: headerButtons }),
-			this.#hubLines(snapshot).map((line) => text(line, "muted")),
+			node("row", {
+				align: "center",
+				gap: "sm",
+				wrap: true,
+				children: [
+					snapshot.hubSource &&
+						node("badge", {
+							text: copy.source[snapshot.hubSource],
+							tone: "accent",
+						}),
+					snapshot.hubUrl
+						? text(literal(snapshot.hubUrl), "muted mono")
+						: text(copy.hubUnconfigured, "muted"),
+				],
+			}),
+			snapshot.startupHubUrl &&
+				this.#startupMismatch(snapshot) &&
+				text(copy.startupHub(literal(snapshot.startupHubUrl)), "muted"),
+			!native && toolbar,
 			feedback &&
-				!this.#project &&
+				!this.#panel &&
 				text(feedback.text, feedback.error ? "error" : "success"),
 			node("rule", {}),
 			split
-				? node("row", {
-						gap: "lg",
-						align: "start",
-						children: [
-							rooms,
-							node("col", {
-								key: "detail",
-								grow: 1,
-								basis: nativeRendering() ? 0.55 : 0,
-								children: detail,
-							}),
-						],
-					})
-				: [rooms, detail],
-			text(this.#form ? copy.formKeys : copy.keys, "muted"),
+				? node("row", { gap: "lg", align: "start", children: [rooms, panel] })
+				: [rooms, panel],
+			!native && text(this.#form ? copy.formKeys : copy.keys, "muted"),
 		];
 	}
 
@@ -2099,11 +2297,12 @@ export class A2aConsole {
 					this.#revision();
 					return this.#form?.kind === "join" ? copy.rosterName : copy.roomName;
 				}),
-				"cfg-hub": this.#createInput(
-					"cfg-hub",
-					this.#hubInput,
-					() => copy.project.hub,
-				),
+				"cfg-hub": this.#createInput("cfg-hub", this.#hubInput, () => {
+					this.#revision();
+					return this.#panel?.level === "session"
+						? copy.session.hub
+						: copy.project.hub;
+				}),
 				"cfg-room": this.#createInput(
 					"cfg-room",
 					this.#startupRoom,

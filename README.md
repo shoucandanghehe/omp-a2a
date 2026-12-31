@@ -254,9 +254,14 @@ Set `A2A_LANG` to `zh` or `en` before starting OMP to override the selection.
 Command names, Room names, and message text keep their original language.
 Buttons supplied by OMP itself follow the host.
 
+The header shows the active Hub and its configuration source. Below the Room
+list, open **Session Settings** to enter a Hub URL and choose **Save Session
+Hub**, or **Restore default** to clear the override. Switching Hubs leaves
+the current Rooms and refreshes the list. On narrow screens, open a Room or
+settings page in place and use **Back to Rooms** to return.
+
 Use the Room's startup-list action to add or remove just that Room.
-**Project Settings** sits below the Room list and opens on the right in
-Tern. Open **Startup Rooms** to edit each Room in place.
+Open **Project Settings** → **Startup Rooms** to edit each Room in place.
 **Save Project Settings** writes the draft to
 `.omp/a2a.*` and keeps current connections open. If the startup Hub changes,
 the workbench continues to use the current Hub until its last Room is

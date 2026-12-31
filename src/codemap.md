@@ -14,7 +14,7 @@ The central seam is `A2aRuntime`: extension callbacks and commands depend on one
 | `presentation.ts` | Shared OMP UI nodes for inbound messages and tool calls/results. | `renderInboundMessage`, `renderMessageCall`, `renderPeers`, `renderHistory` |
 | `local-attachments.ts` | Cancellable snapshot of uncapped sender-session `local://` file bytes and leak-free materialization of validated attachment basenames into the calling session. | `snapshotLocalAttachments`, `materializeLocalAttachments` |
 | `operations.ts` | Connected runtime over one WebSocket plus HTTP Room/history operations. | `A2aRuntime`, `A2aRuntimeEvents`, `MessageView`, `AcceptedMessageView`, `RuntimeStatus` |
-| `console-view.ts` | Room workbench: current and available Rooms, join/leave, history, and nested project settings for Tern and ANSI. | `A2aConsole` |
+| `console-view.ts` | Responsive Room workbench: current and available Rooms, join/leave, member list, history, Session Hub and project startup settings for Tern and ANSI. | `A2aConsole` |
 | `locale.ts` | Shared language selection for the OMP console and Claude Code dialogs. | `detectA2aLanguage` |
 | `room-connections.ts` | Tracks independently connected or reconnecting Room runtimes on one Hub. | `RoomConnections` |
 | `config.ts` | Strict repository-local YAML/JSON connection defaults. | `loadLocalConfig`, `saveLocalConnections` |
@@ -54,7 +54,7 @@ On `session_shutdown`, the extension aborts Session work and disconnects every R
 
 `/a2a` is administration and inspection only:
 
-Bare `/a2a` mounts the Room workbench. Tern keeps search as a native field in the overview, uses Room list click/activation and context-menu actions for selection, joining and deletion, and exposes create-and-join only for a valid unmatched search. It holds Room selection and search across navigation, including Project Settings below the Room list and its Startup Rooms and individual Room editor pages in the same detail pane. The extension owns Hub calls, the connection lifecycle, and configuration writes. Project settings stage changes until Save, while the per-Room startup action updates one entry directly. The current Hub remains pinned until the last tracked Room is left. The Room view lists online members vertically and fetches history when opened, without requiring a Presence; attachments are materialized on demand.
+Bare `/a2a` mounts the Room workbench. Tern keeps search as a native field in the overview, uses Room list click/activation and context-menu actions for selection, joining and deletion, and exposes create-and-join only for a valid unmatched search. The header shows Hub status and source. The sidebar opens Session Settings and Project Settings in the detail pane, or as a single page on narrow displays. Session Settings calls the same Hub selection and reset path as `/a2a hub`. A Hub change clears the search, selection and history and reloads Rooms. Project Settings stages startup changes until Save; the per-Room startup action updates one entry directly. The Room view lists online members and fetches history on demand without requiring a Presence. The extension owns Hub calls, the connection lifecycle and configuration writes.
 
 - `hub [<url> | reset]`
 - `room create <name>`

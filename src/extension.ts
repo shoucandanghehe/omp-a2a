@@ -63,6 +63,7 @@ const EN_CONSOLE_FEEDBACK = {
 		`Delete ${room} and its complete message history?`,
 	startupHubChanged:
 		"The project startup list is for a different Hub. Edit it in Project settings.",
+	invalidHub: "Enter an HTTP or HTTPS Hub URL.",
 	invalidRoom: "Enter a valid Room name",
 	invalidName: "Enter a valid name",
 	nameInUse: (name: string) => `${name} is already in use. Try another name.`,
@@ -88,6 +89,7 @@ const ZH_CONSOLE_FEEDBACK: typeof EN_CONSOLE_FEEDBACK = {
 	deleteTitle: "删除 A2A 房间",
 	confirmDelete: (room) => `要删除房间 ${room} 及其全部消息历史吗？`,
 	startupHubChanged: "项目启动列表使用另一个 Hub。可在项目设置中编辑。",
+	invalidHub: "请输入以 http:// 或 https:// 开头的 Hub 地址。",
 	invalidRoom: "请输入有效的房间名",
 	invalidName: "请输入有效的名字",
 	nameInUse: (name) => `${name} 已有人使用，请换个名字。`,
@@ -980,6 +982,41 @@ export default function a2aExtension(
 		);
 	};
 
+	const hubSource = (config: A2aLocalConfig | null) => {
+		if (connections.hubUrl && connections.hubUrl !== configuredHub().hubUrl)
+			return "connection";
+		if (sessionHubUrl) return "session";
+		return config?.hubUrl ? "project" : "global";
+	};
+
+	const setSessionHub = async (
+		context: ExtensionContext,
+		session: AbortSignal,
+		value: string | undefined,
+	) => {
+		session.throwIfAborted();
+		if (
+			value !== undefined &&
+			(!/^https?:\/\//i.test(value) || !URL.canParse(value))
+		)
+			throw new Error(feedback.invalidHub);
+		const url =
+			value === undefined ? undefined : resolveHubUrl({ hubUrl: value });
+		if (url !== sessionHubUrl) {
+			await context.sessionManager.ensureOnDisk();
+			session.throwIfAborted();
+			pi.appendEntry(SESSION_HUB_ENTRY, url ?? null);
+			sessionHubUrl = url;
+			roomSuggestions = undefined;
+		}
+		const config = await refreshLocalConfig(context.cwd);
+		session.throwIfAborted();
+		if (connections.hubUrl && connections.hubUrl !== configuredHub().hubUrl)
+			await leaveAllRooms();
+		session.throwIfAborted();
+		return config;
+	};
+
 	const openConsole = async (
 		context: ExtensionContext,
 		session: AbortSignal,
@@ -1003,6 +1040,8 @@ export default function a2aExtension(
 							const hubUrl = connections.hubUrl ?? state?.hubUrl;
 							return {
 								hubUrl,
+								hubSource: state ? hubSource(startupConfig) : undefined,
+								sessionHubUrl,
 								startupHubUrl,
 								autoConnect: startupConfig?.autoConnect ?? true,
 								startup:
@@ -1139,6 +1178,13 @@ export default function a2aExtension(
 							});
 							return await client.listRooms({ signal });
 						},
+						saveSessionHub: async (value, caller) => {
+							startupConfig = await setSessionHub(
+								context,
+								combineAbortSignals(session, caller),
+								value,
+							);
+						},
 						saveSettings: async (config) => {
 							session.throwIfAborted();
 							resolveHubUrl({ hubUrl: config.hubUrl });
@@ -1222,28 +1268,15 @@ export default function a2aExtension(
 					const value = positional[1];
 					if (!value || positional.length > 2 || Object.keys(flags).length)
 						throw new Error("usage: /a2a hub [<url> | reset]");
-					const url =
-						value === "reset" ? undefined : resolveHubUrl({ hubUrl: value });
-					if (
-						url !== undefined &&
-						!["http:", "https:"].includes(new URL(url).protocol)
-					)
-						throw new Error("Expected an HTTP or HTTPS Hub URL");
-					if (url !== sessionHubUrl) {
-						await context.sessionManager.ensureOnDisk();
-						sessionToken.throwIfAborted();
-						pi.appendEntry(SESSION_HUB_ENTRY, url ?? null);
-						sessionHubUrl = url;
-						roomSuggestions = undefined;
-					}
-					await refreshLocalConfig(context.cwd);
-					sessionToken.throwIfAborted();
-					const { hubUrl } = configuredHub();
-					if (connections.hubUrl && connections.hubUrl !== hubUrl)
-						await leaveAllRooms();
-					sessionToken.throwIfAborted();
+					await setSessionHub(
+						context,
+						sessionToken,
+						value === "reset" ? undefined : value,
+					);
 					context.ui.notify(
-						url ? feedback.sessionHub(url) : feedback.hubReset(hubUrl),
+						sessionHubUrl
+							? feedback.sessionHub(sessionHubUrl)
+							: feedback.hubReset(configuredHub().hubUrl),
 						"info",
 					);
 					return;
@@ -1251,18 +1284,10 @@ export default function a2aExtension(
 				const config = await refreshLocalConfig(context.cwd);
 				sessionToken.throwIfAborted();
 				if (command === "hub") {
-					const { hubUrl: url } = configuredHub();
+					const source = hubSource(config);
 					const client = await hubClient();
 					const meta = await client.meta({ signal: sessionToken });
 					sessionToken.throwIfAborted();
-					const source =
-						client.baseUrl !== url
-							? "connection"
-							: sessionHubUrl
-								? "session"
-								: config?.hubUrl
-									? "project"
-									: "global";
 					publishCommandOutput(
 						raw,
 						`Hub ${client.baseUrl} protocol=${meta.protocolVersion} source=${source}`,

@@ -98,7 +98,7 @@ The Hub runs locally with `bun run hub` or in Docker Compose. The CLI alone reso
 
 ### Human commands
 
-Bare `/a2a` opens the interactive Room workbench through `ctx.ui.custom`; OMP renders the same reactive UI tree in Tern and ordinary terminals. The Room overview lists current members and opens message history on demand. Project settings start below the Room list and commit their draft without replacing live connections. Explicit subcommands remain available.
+Bare `/a2a` opens the interactive Room workbench through `ctx.ui.custom`; OMP renders the same reactive UI tree in Tern and ordinary terminals. The header identifies the active Hub and its source. The Room overview lists current members and opens message history on demand. Session Settings and Project Settings sit below the Room list. The former shares the `/a2a hub` selection and reset path; the latter commits its draft without replacing live connections. Narrow layouts show a single page.
 
 `/a2a connect` adds or replaces a single Room connection, preserving the others on the same Hub. `/a2a disconnect <room>` leaves one Room and `/a2a save` persists every live Room and its local name. Status and peers group by Room. Completion uses the Hub Room list for `connect` and `room delete`, tracked Rooms for `disconnect`, and connected Rooms for `history --room`.
 

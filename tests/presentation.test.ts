@@ -264,6 +264,7 @@ test.each([
 			setStartup: () => {},
 			loadSettings: () => ({ config: null }),
 			listStartupRooms: async () => [],
+			saveSessionHub: async () => {},
 			saveSettings: async () => {},
 			redraw: () => repaint.resolve(),
 			close: () => {
@@ -430,6 +431,7 @@ test("the workbench keeps Room actions inline and discards pending history when 
 		},
 		loadSettings: () => ({ config: null }),
 		listStartupRooms: async () => [],
+		saveSessionHub: async () => {},
 		saveSettings: async () => {},
 		redraw: () => repaint.resolve(),
 		close: () => {
@@ -574,16 +576,24 @@ test("the workbench keeps Room actions inline and discards pending history when 
 	}
 });
 
-test("project settings drill down and stage startup Rooms in the same workbench", async () => {
+test("session settings switch the live Hub independently of the project startup draft", async () => {
 	const hubUrl = "http://current.example";
 	const startupHub = "http://startup.example";
+	let sessionHub: string | undefined;
 	const saved: { room: string; name: string }[] = [];
 	const scanned: string[] = [];
 	let repaint = Promise.withResolvers<void>();
 	const view = new A2aConsole({
 		language: "en",
-		snapshot: () => ({ hubUrl, autoConnect: true, startup: [], rooms: [] }),
-		list: async () => ["billing", "review"],
+		snapshot: () => ({
+			hubUrl: sessionHub ?? hubUrl,
+			hubSource: sessionHub ? "session" : "project",
+			sessionHubUrl: sessionHub,
+			autoConnect: true,
+			startup: [],
+			rooms: [],
+		}),
+		list: async () => (sessionHub ? ["studio"] : ["billing", "review"]),
 		history: async () => ({ messages: [] }),
 		attachments: async () => [],
 		join: async () => {},
@@ -598,6 +608,9 @@ test("project settings drill down and stage startup Rooms in the same workbench"
 			scanned.push(url);
 			return [{ name: "docs", createdAt: 0 }];
 		},
+		saveSessionHub: async (url) => {
+			sessionHub = url;
+		},
 		saveSettings: async ({ rooms }) => {
 			saved.push(...rooms);
 		},
@@ -608,6 +621,33 @@ test("project settings drill down and stage startup Rooms in the same workbench"
 	});
 	try {
 		await repaint.promise;
+		nativeAction(view, "session");
+		nativeEdit(view, "http://session.example");
+		nativeAction(view, "cfg-save");
+		repaint = Promise.withResolvers<void>();
+		await repaint.promise;
+		expect(sessionHub).toBe("http://session.example");
+		expect(saved).toEqual([]);
+		const switched = renderDocument(view);
+		expect(
+			switched.some(({ k, p }) => k === "badge" && p?.text === "Session"),
+		).toBe(true);
+		expect(
+			switched.some(({ k, p }) => k === "item" && p?.label === "studio"),
+		).toBe(true);
+		nativeAction(view, "session");
+		expect(
+			renderDocument(view).find((node) => node.k === "input")?.p?.text,
+		).toBe("http://session.example");
+		nativeAction(view, "cfg-reset");
+		repaint = Promise.withResolvers<void>();
+		await repaint.promise;
+		expect(sessionHub).toBeUndefined();
+		expect(
+			renderDocument(view).some(
+				({ k, p }) => k === "badge" && p?.text === "Project",
+			),
+		).toBe(true);
 		nativeEdit(view, "rev");
 		nativeAction(view, "settings");
 		nativeAction(view, "cfg-startup");
